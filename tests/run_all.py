@@ -50,6 +50,8 @@ import test_player_name
 import test_radar
 import test_ranks
 import test_replay
+import test_routes
+import test_route_planner
 import test_screenshots
 import test_season31
 import test_season_import
@@ -75,6 +77,7 @@ import test_watch_play
 import test_usage
 import test_weapons
 import test_webview2
+import test_settings_webview2
 
 TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）": test_light, "整晚重放": test_replay,
          "传奇识别": test_legends, "玩家名（区分账号）": test_player_name, "多账号（对照表和弹窗）": test_accounts,
@@ -86,6 +89,8 @@ TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）":
          "录像页（导航什么时候有、列表、播放页的时间轴和事件、拖动、删除、战绩页的看录像按钮）": test_recordings_page,
          "国内渠道 Mirror酱（问版本、检查更新、一键更新、增量包、设置页、发版的文件清单）": test_mirrorchyan,
          "WebView2 检查（没有时问要不要装、不装用浏览器、不用 IE 内核、去掉 DLL 的下载标记）": test_webview2,
+         "设置页真实点击（WebView2 DOM：外链走 open_external、派圈助手弹窗、支持我；没有 WebView2 就跳过）":
+             test_settings_webview2,
          "游戏画面比例（16:10、4:3：换算、自动检测、设置页、整局重放）": test_aspect,
          "第 31 赛季的新界面（简体、16:10：大厅、经验值页改写成'RP'，一局排位整段重放）": test_season31,
          "游戏语言（规则按语言分开、认出游戏语言、设置页选游戏语言、匹配局不补段位）": test_game_lang,
@@ -100,6 +105,8 @@ TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）":
          "数据页（常一起玩的队友、传奇表现）": test_stats_page,
          "数据页\"全体玩家\"（开了匿名统计才能看、下载汇总、和自己比、筛选、连不上）": test_global_stats,
          "六维图（和同分段的玩家比、没开匿名统计时锁住、后台下载）": test_radar,
+         "行进路线（地图配准、压缩、状态时间点、数据库和交互页）": test_routes,
+         "路线赛后避障（掩码、A*、不确定断段）": test_route_planner,
          "总览页\"关注我\"（B 站、小黑盒、Evo 官网）、右上角派圈助手、设置页支持我和鸣谢卡片": test_follow,
          "总览页的地图轮换（下载、中文名、倒计时、过了点、连不上、设置页的开关）": test_map_rotation,
          "开发者公告（和检查新版本共用开关、读公告、显示规则、托盘提醒、提示条）": test_notice,

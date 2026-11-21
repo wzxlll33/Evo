@@ -102,8 +102,20 @@ def step(n, text):
 
 
 def version_tuple(text):
-    """"0.10.2" → (0, 10, 2)，用来比较新旧。"""
-    return tuple(int(x) for x in str(text).split("."))
+    """"0.10.2" → (0, 10, 2)，用来比较新旧；发布号只会是正式版（三段数字，见 assert_release_version）。"""
+    return tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", str(text)).group(0).split("."))
+
+
+def is_release_version(text=APP_VERSION):
+    """正式版号只能是「0.6.2」这种三段数字；带字母后缀的（「0.6.3b」）是测试版，不发布。"""
+    return re.fullmatch(r"\d+\.\d+\.\d+", str(text or "").strip()) is not None
+
+
+def assert_release_version(text=APP_VERSION):
+    """版本号不是正式版就停下：测试版不上架、不传 latest.json、不发 GitHub Release。"""
+    if not is_release_version(text):
+        raise Stop(f"APP_VERSION={text} 是测试版号（带字母后缀）。测试版不发（tools/build.py 打给玩家试），"
+                   "要发正式版先把 storage.py 的 APP_VERSION 改成三段数字")
 
 
 def md5(path):
@@ -686,6 +698,7 @@ def main():
         print(f"❌ {APP_VERSION} 是测试版：不上传官网、GitHub Releases、Mirror酱 和 latest.json，把压缩包直接发给测试的玩家")
         return 1
     try:
+        assert_release_version()
         if args.live:
             go_live(args.yes, args.skip_mirror)
         elif args.github:

@@ -33,9 +33,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
+import mirrorchyan
 import panel_app
 import storage
 import update_check
@@ -219,6 +220,7 @@ def version_checks():
     app_settings.set_value("update_latest", None)
     out["装着测试版 0.7.0b：有 0.6.3 不提醒，正式 0.7.0 出来时提醒更新"] = (
         stays is None and isinstance(moves, dict) and moves["version"] == "0.7.0")
+    out["发版工具拒收测试版号（publish.py 只发三段数字的正式版）"] = release_version_checks()
     return out
 
 
@@ -669,6 +671,29 @@ def panel_checks(base):
     for key in ("update_latest", "update_auto", "update_dismissed", updater.RESULT_KEY):
         app_settings.set_value(key, None)  # 别影响后面的测试
     return out
+
+
+def release_version_checks():
+    """发版工具拒收测试版号：publish.py 只接受三段数字（0.7.0）；release.py 认得 b（走测试版打包），不上架。
+    （2026-11-21，R16：保留 beta 这一套测试版规则，不换成路线分支里那套。）"""
+    import inspect
+    sys.path.insert(0, str(ROOT / "tools"))
+    import publish
+    import release
+
+    def refused():
+        try:
+            publish.assert_release_version("0.7.0b")
+        except release.Stop:
+            return True
+        return False
+
+    return (publish.is_release_version("0.7.0") and not publish.is_release_version("0.7.0b")
+            and refused()
+            and not publish.is_release_version()  # 现在打包的 0.7.0b 不是正式版
+            and "assert_release_version()" in inspect.getsource(publish.main)
+            and update_check.is_test_version()  # storage.py 里的 0.7.0b 认成测试版
+            and "is_test_version(APP_VERSION)" in inspect.getsource(release.main))
 
 
 def main():

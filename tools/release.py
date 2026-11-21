@@ -210,6 +210,8 @@ def main():
     args = parser.parse_args()
 
     try:
+        assert_release_version()
+
         step(1, "检查代码是否都已提交")
         dirty = check_clean(args.allow_dirty)
         commit = git("rev-parse", "--short", "HEAD") + ("+改动" if dirty else "")

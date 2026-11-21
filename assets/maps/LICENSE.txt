@@ -1,0 +1,46 @@
+Evo 行进路线地图底图
+====================
+
+这些文件是 Apex Legends 的地图美术，**不是** Evo 的代码，也不适用 Evo 的 AGPL-3.0。
+Evo 是玩家自制的非官方工具，与 Electronic Arts Inc.、Respawn Entertainment 没有任何
+关系，也没有得到它们的认可或授权。
+
+## 三个 JPEG 的来源（2026-11-21 查询文件页）
+
+| 本地文件 | Wiki 原文件名 | 文件页 | 上传者（当前版本） | 查询日期 | 文件页写的版权/许可状态 | Evo 做的处理 |
+|---|---|---|---|---|---|---|
+| `storm-point-s31.jpg` | `Storm_Point_MU2.png` | https://apexlegends.wiki.gg/wiki/File:Storm_Point_MU2.png | Specgineff，2023-11-01 15:31（2048 × 2048 PNG，5.99 MB） | 2026-11-21 | 文件页 Licensing：版权属于 EA / Respawn，Wiki 以美国版权法的 fair use 说明它"用于说明条目"；**文件页没有 CC 许可** | 2048 PNG → Lanczos 放大到 3072 × 3072 → JPEG（q90、渐进式） |
+| `e-district-night-s31.jpg` | `E-District.png` | https://apexlegends.wiki.gg/wiki/File:E-District.png | Jockshocker，2024-08-02 20:25（2048 × 2048 PNG，4.84 MB） | 2026-11-21 | 同上：EA / Respawn 版权 + Wiki 的 fair use 说明，没有 CC 许可 | 同上 |
+| `broken-moon-s31.jpg` | `Broken_Moon_MU1.png` | https://apexlegends.wiki.gg/wiki/File:Broken_Moon_MU1.png | Specgineff，2024-06-01 05:06（2048 × 2048 PNG，5.59 MB） | 2026-11-21 | 同上：EA / Respawn 版权 + Wiki 的 fair use 说明，没有 CC 许可 | 同上 |
+
+说明：
+
+- 文件页底部那句话是"页面内容除另有说明外按 CC BY-NC-SA 4.0 提供"。这三张图所属的
+  **文件页明确写了 EA / Respawn 版权和 fair use**，属于"另有说明"，所以**不能**按页面
+  底部的 CC 许可来用。本文件早期版本（2026-11-08 写的）说这些图按 CC BY-NC-SA 4.0
+  授权，是错的，2026-11-21 按文件页改正。
+- Wiki 的 fair use 说明只覆盖 Wiki 自己"用图片说明条目"这件事；它**不是** Evo（或别的
+  项目）拿到授权或合理使用的依据。Evo 不主张 fair use。
+- 3072 版本里的细节是从 2048 插值出来的，不是游戏里更高分辨率的素材；放大只是为了让
+  面板里约 745 像素宽、最大约 4 倍放大的地图不至于太糊。重新生成：`python tools/map_assets.py --force`
+
+## 三张掩码（PNG + JSON）
+
+`storm-point-s31-mask.png/.json`、`e-district-night-s31-mask.png/.json`、
+`broken-moon-s31-mask.png/.json` 是 Evo 用 `tools/build_route_masks.py` 从上面三张
+JPEG 离线下采样、按颜色阈值分出来的**派生文件**（山体/海 = 不可走，其余 = 可走），
+用于保存路线时可选地绕开障碍。
+
+- 它们是上面地图美术的派生作品，**没有独立于底图的许可**；Evo 不能、也没有给这些
+  掩码另设许可。底图的版权状态见上表，掩码跟着底图。
+- 其中风暴点的掩码是 P1 原型，2026-11-21（R15）已从 `config/routes.json` 撤出：
+  自动分割把大量可走地面误判成山体，录像里 A\* 常找不到路。文件保留作诊断证据和
+  离线原型（`tests/test_route_planner.py`），不接生产路线。电力区域、残月的掩码仍在
+  正式配置里，但同样只用全地图录像核对过，**没有实战路线录像验证准确率**。
+
+## 分发状态：未决（发布阻塞项）
+
+当前仓库里的这些图片是**候选素材**。Evo 是否/如何把它们随安装包（含一键更新、国内
+镜像）分发，还没有决定，也不会因为测试通过就自动获得许可。在正式发布 0.6.3 或把路线
+功能合进 `main` 之前，维护者要就"用 EA 的地图美术做底图"这件事做一次明确决定
+（R15 交付里的 `07-未决事项.md` 有记录）。

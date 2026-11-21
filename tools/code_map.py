@@ -38,11 +38,13 @@ SECTIONS = [
     ("模型", "认出画面，读结算画面和大厅", [
         "code/screens.py", "code/summary_page.py", "code/teammates.py", "code/xp_page.py",
         "code/eliminated.py", "code/match_start.py", "code/lobby.py", "code/player_name.py"]),
-    ("模型", "对局中", ["code/in_match.py", "code/hud.py", "code/legends.py", "code/weapons.py"]),
+    ("模型", "对局中", ["code/in_match.py", "code/hud.py", "code/legends.py", "code/weapons.py",
+                         "code/routes.py", "code/route_tracking.py", "code/route_matcher.py",
+                         "code/route_planner.py", "code/route_accuracy.py"]),
     ("模型", "合并、校准、段位、赛季、留截图", [
         "code/post_match.py", "code/calibration.py", "code/ranks.py", "code/seasons.py", "code/screenshots.py"]),
     ("模型", "游戏里的数据页（录入历史赛季数据）", [
-        "code/season_stats.py", "code/season_rules.py", "code/season_import.py"]),
+        "code/season_stats.py", "code/season_rules.py", "code/season_import.py", "code/season_replay.py"]),
     ("模型", "规则（config/）", [
         "config/*.json", "config/lang/*.json",
         ("config/templates/", "参照图（外观检查用）：按画面放；legends/ 传奇头像、weapons/ 武器、hud/ 对局中，"
@@ -95,9 +97,13 @@ SECTIONS = [
         "tools/ocr_probe.py", "tools/frame_capture.py", "tools/legend_capture.py", "tools/log_speed.py",
         "tools/diag_report.py", "tools/tester_preview.py", "tools/stats_report.py", "tools/summary_check.py", "tools/demo_data.py", "tools/demo_seasons.py",
         "tools/rec_probe.py",
+        "tools/export_route_diag.py", "tools/replay_route_video.py", "tools/diagnose_route_match.py",
+        "tools/annotate_route_truth.py", "tools/evaluate_route_truth.py", "tools/find_full_map_frames.py",
+        "tools/build_route_masks.py", "tools/map_assets.py", "tools/replay_season_frame.py",
         "tools/code_map.py"]),
     ("测试（tests/）", None, [
         "tests/run_all.py", "tests/fake_game.py", "tests/test_*.py",
+        ("tests/*.mjs", "可选的前端脚本测试（Node 假 DOM，跑设置页外链/派圈助手点击；没装 Node 时 test_follow 会跳过，Evo 运行不依赖 Node）"),
         ("tests/*.csv", "正确答案（整晚重放、数据页、武器）；队友名字的答案只在本机")]),
     ("其他", None, [
         ("assets/", "素材原图：icon/ 图标、legends/ 传奇头像（各自的许可在 LICENSE.txt）、ranks/ 段位、sounds/ 提示音"),
