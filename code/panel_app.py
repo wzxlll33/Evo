@@ -1231,7 +1231,7 @@ def matches():
     return render_template(
         "matches.html",
         rows=rows,
-        recordings=panel_recordings.match_links(raw),  # 有录像的局：{编号: 录像}，行里多一个"看录像"的小按钮
+        recordings=panel_recordings.match_links(found),  # 有录像的局：{编号: 录像}，行里多一个"看录像"的小按钮
         keep_shots=screenshots.keep_all(),  # 保留全部截图时，确认、删除一局不删截图，也不用提示
         total=total,
         page=page,
