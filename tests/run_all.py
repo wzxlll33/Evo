@@ -41,6 +41,8 @@ import test_player_name
 import test_radar
 import test_ranks
 import test_replay
+import test_routes
+import test_route_planner
 import test_screenshots
 import test_season31
 import test_season_import
@@ -87,6 +89,8 @@ TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）":
          "数据页（常一起玩的队友、传奇表现）": test_stats_page,
          "数据页\"全体玩家\"（开了匿名统计才能看、下载汇总、和自己比、筛选、连不上）": test_global_stats,
          "六维图（和同分段的玩家比、没开匿名统计时锁住、后台下载）": test_radar,
+         "行进路线（地图配准、压缩、状态时间点、数据库和交互页）": test_routes,
+         "路线赛后避障（掩码、A*、不确定断段）": test_route_planner,
          "总览页\"关注我\"（B 站、小黑盒、Evo 官网）、右上角派圈助手、设置页支持我和鸣谢卡片": test_follow,
          "总览页的地图轮换（下载、中文名、倒计时、过了点、连不上、设置页的开关）": test_map_rotation,
          "开发者公告（和检查新版本共用开关、读公告、显示规则、托盘提醒、提示条）": test_notice,

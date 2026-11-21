@@ -239,6 +239,8 @@ body:has(.side) { padding-left: var(--side-w); }
 .flash { padding: 10px 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); }
 .flash-ok { color: var(--good); }
 .flash-error { color: var(--bad); border-color: var(--danger-border); }
+.external-link-error { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1200;
+  max-width: min(560px, calc(100vw - 40px)); box-shadow: 0 10px 30px rgb(0 0 0 / 35%); }
 .banner-warn { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--warn-border); background: var(--warn-bg); border-radius: 6px; color: var(--warn-text); }
 /* 有新版本的提示条：蓝色，和"待确认"的黄色分开 */
 .banner-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--info-border);
@@ -1158,6 +1160,7 @@ table.stats-table { width: 100%; border-collapse: collapse; }
 .curve-plot svg { animation: evo-wipe 800ms cubic-bezier(0.4, 0, 0.2, 1) 100ms backwards; }  /* 和总览页的走势图一样从左往右画出来 */
 .curve-end { animation: evo-pop 300ms cubic-bezier(0.3, 1.6, 0.6, 1) 800ms backwards; }
 
+
 /* ---------- 赛事页（panel_esports.py、esports.html，2026-11-17 用户定的；样子照用户给的样稿）----------
    颜色都用上面的变量。"进行中"的红字用 --bad（浅色主题下 --accent 在淡红底上不到 4.5:1），
    "看直播"按钮用 --p1-bg / --p1-fg（深色主题下白字在 --accent 上只有 3.1:1） */
@@ -1450,3 +1453,58 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .watch-side { border-left: 0; border-top: 1px solid var(--border); }
   .watch-list { overflow: visible; }
 }
+
+/* ---------- 单局行进路线 ---------- */
+.route-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; align-items: start; }
+.route-card { padding: 18px; min-width: 0; }
+.route-map { position: relative; overflow: hidden; aspect-ratio: 1; border: 1px solid var(--row-border); border-radius: 6px; background: var(--inset); cursor: crosshair; touch-action: none; }
+.route-map.is-zoomed { cursor: grab; }.route-map.is-dragging { cursor: grabbing; }
+.route-map:focus-visible { outline: 2px solid var(--p3-bg); outline-offset: 3px; }
+.route-stage, .route-canvas, .route-canvas > img, .route-canvas > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.route-stage { overflow: hidden; }.route-canvas { transform-origin: 0 0; will-change: transform; }
+.route-canvas > img { object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.route-canvas > svg { overflow: visible; }
+.route-fullscreen { position: absolute; z-index: 4; top: 12px; right: 12px; display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px;
+                    border: 1px solid rgb(255 255 255 / .28); border-radius: 5px; background: rgb(12 15 21 / .86); color: #fff;
+                    box-shadow: 0 3px 14px rgb(0 0 0 / .35); font: inherit; font-size: 12px; cursor: pointer; backdrop-filter: blur(6px); }
+.route-fullscreen:hover { background: rgb(27 32 42 / .94); border-color: rgb(255 255 255 / .5); }
+.route-fullscreen:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.route-fullscreen span { font-size: 18px; line-height: 1; }.route-fullscreen b { font-weight: 500; }
+.route-map:fullscreen, .route-map.is-expanded { width: 100vw; height: 100vh; aspect-ratio: auto; border: 0; border-radius: 0; background: #07090d; }
+.route-map.is-expanded { position: fixed; z-index: 1000; inset: 0; }
+.route-map:fullscreen > .route-stage, .route-map.is-expanded > .route-stage {
+  inset: 50% auto auto 50%; width: min(100vw, 100vh); height: min(100vw, 100vh); transform: translate(-50%, -50%);
+}
+.route-map:fullscreen .route-fullscreen, .route-map.is-expanded .route-fullscreen { top: 18px; right: 18px; }
+body.route-expanded { overflow: hidden; }
+.route-line { fill: none; stroke: #ff5c5c; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .7)); }
+.route-point { fill: #ff5c5c; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .7)); }
+#route-cursor { fill: #fff; stroke: #ff5c5c; stroke-width: 4; vector-effect: non-scaling-stroke; }
+.route-mark { stroke: #fff; stroke-width: 3; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .85)); }
+.route-mark > * { vector-effect: non-scaling-stroke; }
+.route-mark.auto { fill: #ffbf3c; }.route-mark.manual { fill: #52a8ff; }
+.route-mark.kill { fill: var(--accent); }.route-mark.assist { fill: var(--good); }
+.route-mark.death { stroke: #eef1f7; }.route-mark.death path { fill: none; }
+/* 最后已知位置：事件发生在最后一次定位之后，图标照画，只是淡一点 */
+.route-mark.stale { opacity: .72; }
+.route-tip { position: absolute; z-index: 2; display: flex; flex-direction: column; gap: 3px; max-width: 260px; padding: 9px 11px; transform: translate(12px, 12px); border: 1px solid var(--border); border-radius: 6px; background: var(--card); box-shadow: 0 8px 24px rgb(0 0 0 / .35); pointer-events: none; font-size: 12px; }
+.route-tip strong { font-variant-numeric: tabular-nums; }.route-tip span { color: var(--muted); }
+.route-help { margin: 12px 2px 0; color: var(--muted); font-size: 12px; }
+.route-legend { margin: 6px 2px 0; display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 12px; }
+.route-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.route-key { width: 10px; height: 10px; background: #ffbf3c; border-radius: 50%; }
+.route-key.manual { width: 8px; height: 8px; background: #52a8ff; }
+.route-key.kill { border-radius: 0; background: var(--accent); transform: rotate(45deg); }
+.route-key.assist { border-radius: 0; background: var(--good); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.route-key.death, .route-event.death { border-radius: 0; background: #e8ecf4;
+  clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%); }
+.route-event { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--accent); transform: rotate(45deg); }
+.route-event.assist { background: var(--good); transform: none; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.route-summary { padding: 20px; display: flex; flex-direction: column; gap: 13px; }
+.route-summary > div { display: flex; justify-content: space-between; gap: 12px; }
+.route-summary > div span, .route-summary p { color: var(--muted); }.route-summary p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; }
+.route-events { margin-top: 20px; padding: 0; overflow: hidden; }.route-events .card-head { padding: 20px 22px 12px; }.route-events .card-head h2 { margin: 0; }.route-events .card-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.route-events form { margin: 0; }
+@media (max-width: 860px) { .route-layout { grid-template-columns: 1fr; }.route-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.route-summary p { grid-column: 1 / -1; } }
+
+
