@@ -17,6 +17,20 @@ STATUS_SECONDS = 10  # 状态没变也最多这么久写一次，不能逐帧写
 STATUS_STALE_SECONDS = 30  # 这么久没更新 = 记录程序没在跑/没响应
 MIN_WRITE_SECONDS = 2.0  # 两次写盘至少隔这么久；中间的只留最新一条，等下一次再写
 WRITE_ERROR_SECONDS = 60  # 写不进设置文件时，同类错误最多这么久说一次（不能每帧刷日志）
+# 哪些阶段会“过期”（2026-11-21，R15B）：只有需要记录程序持续更新的阶段，超过 STATUS_STALE_SECONDS
+# 没新报告才说“等待记录程序响应”。“已存”（stored）是终态：录入模式还开着、也没被新报告替换时，
+# 停多久都照常显示存下的结果——已存过的赛季页停在不动，不能误报成记录程序没响应。
+TERMINAL_STAGES = frozenset({"stored"})
+STALE_STAGES = frozenset({"waiting_page", "page_not_recognized", "owner_mismatch", "stabilizing", "obscured"})
+
+
+def stale(stage, age_seconds, limit=None):
+    """这个阶段这么久没更新，面板该不该说“等待记录程序响应”。
+
+    终态（stored）不超时；认不出的阶段也照原样显示，不替它编一个“没响应”。"""
+    if stage in TERMINAL_STAGES or stage not in STALE_STAGES:
+        return False
+    return age_seconds > (STATUS_STALE_SECONDS if limit is None else limit)
 
 _last_report = None  # (内容, 时刻)：只在记录程序这个进程里用
 _pending = None  # (内容, 数据, 时刻)：还没到 2 秒，先留着的最新状态

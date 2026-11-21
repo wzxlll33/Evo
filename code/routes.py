@@ -36,6 +36,10 @@ DEATH_STATE = "成盒"  # 与 in_match.STATE_DEAD 同一个词（那一局里自
 # 被记到 B 上，整条路线挂错对局。路线段的结束时间和这一局结束时间相差这么多秒以内才算同一局。
 BIND_GRACE = 300
 BIND_KEEP = 900  # 没配上对的路线段/对局留这么久，过期就丢掉：宁可没有路线，也不配给下一局
+# 配路线不靠"最近"：候选必须唯一。两个方向（对局找路线段、路线段找对局）都只走 _evidence()，
+# 零个候选或多于一个候选都算"说不清是哪一局"，一律不保存，也不把编号留给下一局（R15B 阻断项 A）。
+MIN_ROUTE_SECONDS = 60  # 短于 1 分钟的路线段多半是认错地图/刚开局就结束，不当成任何一局的证据
+MAX_MATCH_SECONDS = 3 * 3600  # 时间窗超过 3 小时的多半是数据库里的坏数据（或者程序卡住），不配
 # 赛后读状态块（只读右上角/EVO 的小块）只在这两种画面上做：大厅、下一局的开局画面。
 # 总结页、经验值页、淘汰画面、冠军横幅、成盒观战、认不出的画面都不读：那时候玩家在等结果/在看别人，
 # 录屏里这几秒的右上角还会变，以前会在这些画面上抢 CPU、读进无意义的状态。
@@ -412,32 +416,35 @@ class RouteRecorder:
         session["next_sample"] = elapsed + self.worker.interval()
 
     def bind_match(self, match_id):
-        """PostMatch 每记下一局调用：只把这一局配给它自己的路线段，配不上就等（或丢掉），不按顺序凑。
+        """PostMatch 每记下一局调用：只把这一局配给它自己的路线段；说不清是哪一段就不配、不存。
 
-        以前这里拿"第一个还没配对的路线段"，`_finish` 又拿"第一个还没配对的对局"（先进先出）：
-        A 局（有地图）、B 局（没地图）、C 局（有地图）时，C 的路线段会配给 B 的编号，
-        A 的路线段也可能配到 B 上——路线图挂到错的对局下面。现在只按编号查数据库里的时间窗：
-        路线段的结束时间要和这一局的结束时间相差 BIND_GRACE 秒以内，多个候选取最接近的那个。"""
+        两个方向（这一局找路线段、路线段结束时找这一局）用同一套判定 `_evidence()`，候选必须唯一。
+        以前这里拿"结束时间最接近的那一段"：同一局时间窗附近有两段路线（例如认错地图多开了一段）时，
+        它会任选一段写进数据库，挂错对局。现在零个候选或多于一个候选都拒绝，选不靠"最近"、
+        也不靠列表顺序或编号大小，日志每个编号只说一次。"""
         self._drain()
         window = self._match_window(match_id)
         if window is None:
             self._warn("no_match", f"⚠ 行进路线：数据库里找不到编号 {match_id}，这局不配路线")
             return
-        target, best = None, None
-        for session in self.completed:
-            if session["match_id"] is not None or not self._fits(session, window):
-                continue
-            gap = abs((session["ended"] - window[1]).total_seconds())
-            if best is None or gap < best:
-                target, best = session, gap
-        if target is not None:
-            target["match_id"] = match_id
-            self._save_if_ready(target)
-            return
+        candidates = [session for session in self.completed
+                      if session["match_id"] is None and self._evidence(session, window)]
         current = self.current
-        if current is not None and current["match_id"] is None and self._fits(current, window, ended=False):
-            # 这一帧路线还没结束（比如经验值页补记的局，路线要等回大厅才结束）：先认下编号，结束时再存。
-            current["match_id"] = match_id
+        current_ok = (current is not None and current["match_id"] is None
+                      and self._evidence(current, window, ended=False))
+        count = len(candidates) + (1 if current_ok else 0)
+        if count == 1:
+            if candidates:
+                candidates[0]["match_id"] = match_id
+                self._save_if_ready(candidates[0])
+            else:
+                # 这一帧路线还没结束（比如经验值页补记的局，路线要等回大厅才结束）：先认下编号，结束时再存。
+                current["match_id"] = match_id
+            return
+        if count > 1:
+            # 不设编号、不写库、也不记下来等下一局：等着的编号会被下一段路线误配（R15B 阻断项 A）。
+            self._warn(f"ambiguous_{match_id}",
+                       f"⚠ 行进路线：编号 {match_id} 有 {count} 段路线都像这一局，分不清是哪一段，这局不配路线")
             return
         self.unbound.append({"match_id": match_id, "at": datetime.now()})
         while len(self.unbound) > 8:
@@ -445,7 +452,10 @@ class RouteRecorder:
         self._warn("no_route", f"⚠ 行进路线：编号 {match_id} 这局没有对应的路线段（没认出地图，或者路线先结束了）")
 
     def _match_window(self, match_id):
-        """数据库里这一局的时间窗 (开始, 结束)；读不到返回 None。开始时间常常没有，就当作和结束一样。"""
+        """数据库里这一局的时间窗：开始、结束、地图名。读不到返回 None。
+
+        开始时间常常没有（storage 里写着"等状态机做好才有"），这时只按结束时间判，
+        不去猜这一局开了多久。"""
         try:
             row = storage.get_match(self.conn, match_id)
         except Exception:
@@ -455,21 +465,44 @@ class RouteRecorder:
         ended = _parse_time(row["ended_at"])
         if ended is None:
             return None
-        return _parse_time(row["started_at"]) or ended, ended
+        try:
+            map_name = (row["map"] or "").strip()
+        except (IndexError, KeyError):
+            map_name = ""
+        return {"match_id": match_id, "started": _parse_time(row["started_at"]), "ended": ended,
+                "map": map_name}
 
     @staticmethod
-    def _fits(session, window, ended=True):
-        """这个路线段是不是这一局的：路线段的结束时间（还没结束时看开始时间）要落在对局时间窗附近。"""
-        started, finish = window
+    def _evidence(session, window, ended=True):
+        """这段路线和这一局是不是同一局（唯一判定，两个方向都用它）。
+
+        证据：路线段起止时间落在对局结束时间 ±BIND_GRACE 秒内、时长合理、地图名（双方都有时）一致。
+        数据库缺少开始时间时只按结束时间判；信息不够就返回 False：宁可不存，也不挂到别的对局上。"""
+        start, finish = window["started"], window["ended"]
+        if start is not None and (finish - start).total_seconds() > MAX_MATCH_SECONDS:
+            return False
         if ended:
             if session["ended"] is None:
                 return False
-            gap = abs((session["ended"] - finish).total_seconds())
-            if gap > BIND_GRACE:
+            duration = (session["ended"] - session["started"]).total_seconds()
+            if not MIN_ROUTE_SECONDS <= duration <= MAX_MATCH_SECONDS:
                 return False
-            return session["started"] <= finish + timedelta(seconds=BIND_GRACE)
-        # 还没结束的路线段：只认开始时间在这一局结束之前（之后开始的下一局，不能算成这一局）
-        return session["started"] <= finish + timedelta(seconds=30)
+            if abs((session["ended"] - finish).total_seconds()) > BIND_GRACE:
+                return False
+            if session["started"] > finish + timedelta(seconds=BIND_GRACE):
+                return False
+        else:
+            # 还没结束的路线段：开始时间要在这一局结束之前（之后开始的下一局，不能算成这一局）
+            if session["started"] > finish + timedelta(seconds=30):
+                return False
+        if start is not None:
+            if session["started"] < start - timedelta(seconds=BIND_GRACE):
+                return False
+        elif session["started"] < finish - timedelta(seconds=MAX_MATCH_SECONDS):
+            return False
+        if window.get("map") and session.get("map_name") and window["map"] != session["map_name"]:
+            return False
+        return True
 
     def _warn(self, key, message):
         if key not in self.bind_warned:
@@ -498,22 +531,27 @@ class RouteRecorder:
         self.current = None
 
     def _bind_completed(self, session):
-        """路线段结束时，看有没有先存下、还等着配对的同一局（只按时间窗，不按先后）。"""
-        window_now = session["ended"]
-        best, target = None, None
+        """路线段结束时，看有没有先存下、还等着配对的同一局：判定和 bind_match 一样，候选必须唯一。"""
+        fits = []
         for item in list(self.unbound):
             if (datetime.now() - item["at"]).total_seconds() > BIND_KEEP:
                 self.unbound.remove(item)  # 过期就丢：不留给下一局
                 continue
             window = self._match_window(item["match_id"])
-            if window is None or not self._fits(session, window):
+            if window is None:
                 continue
-            gap = abs((window_now - window[1]).total_seconds())
-            if best is None or gap < best:
-                best, target = gap, item
-        if target is not None:
-            self.unbound.remove(target)
-            session["match_id"] = target["match_id"]
+            if self._evidence(session, window):
+                fits.append(item)
+        if len(fits) == 1:
+            item = fits[0]
+            self.unbound.remove(item)
+            session["match_id"] = item["match_id"]
+        elif len(fits) > 1:
+            # 一个路线段同时像好几个等着的对局：分不清，全部丢掉，绝不留给下一段路线（R15B 阻断项 A）。
+            for item in fits:
+                self.unbound.remove(item)
+            self._warn("ambiguous_pending",
+                       f"⚠ 行进路线：这段路线有 {len(fits)} 个对局都像它，分不清是哪一个，不配路线")
 
     def _drain(self):
         while True:
@@ -695,11 +733,20 @@ class RouteRecorder:
         if (session["saved"] or session["ended"] is None or session["match_id"] is None
                 or session["pending"] or session["top_jobs"] or session["evo_jobs"]):
             return
-        # 最后一道闸：写数据库之前再核对一次时间窗。宁可这局没有路线，也不能覆盖/挂到别的对局上。
+        # 最后一道闸：写数据库之前再核对一次。宁可这局没有路线，也不能覆盖/挂到别的对局上。
         window = self._match_window(session["match_id"])
-        if window is None or not self._fits(session, window):
+        if window is None or not self._evidence(session, window):
             session["saved"] = True
             self._warn("mismatch", f"⚠ 行进路线：路线段和编号 {session['match_id']} 的时间对不上，不写入（免得挂错对局）")
+            return
+        others = [other for other in self.completed
+                  if other is not session and other["match_id"] is None
+                  and self._evidence(other, window)]
+        if others:
+            # 同一局还像别的路线段：分不清是哪一个，不写（宁可没有路线，也不挂错）。R15B 阻断项 A。
+            session["saved"] = True
+            self._warn("mismatch_ambiguous",
+                       f"⚠ 行进路线：编号 {session['match_id']} 还有 {len(others)} 段路线也像这一局，分不清，不写入")
             return
         raw_points = sorted(session["points"], key=lambda p: p["elapsed_ms"])
         raw_count = len(raw_points)

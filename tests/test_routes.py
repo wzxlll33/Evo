@@ -320,6 +320,94 @@ def main():
     out["等着的旧编号不会配给下一局的路线段"] = bind.completed[-1]["match_id"] is None
     bconn.close()
 
+    # R15B 阻断项 A：有歧义时不配。同一局时间窗附近有两段路线（或多段路线同时像几个等着的对局），
+    # 分不清是哪一段，就一个都不存——不能"取最近的"、也不能靠列表顺序/编号大小打破平局。
+    def new_recorder(name):
+        conn = storage.connect(TEMP / f"route-{name}.db")
+        bag = []
+        rec = routes.RouteRecorder(conn, log=bag.append, cfg=routes.load_route_config())
+        rec.worker = StubWorker()
+        rec.logs = bag
+        return conn, rec
+
+    def drive(rec, start, end, map_name="奥林匹斯"):
+        rec.update(None, frame, start, True, map_name)
+        rec.update(None, frame, start + timedelta(seconds=10), True, map_name)
+        rec._drain()
+        rec.update("summary", frame, end, False, None)
+        while rec.idle_step(stub_hud, "lobby"):
+            pass
+
+    def route_rows(conn, match_id):
+        return tuple(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE match_id = ?", (match_id,)).fetchone()[0]
+                     for table in ("match_routes", "route_points", "route_marks"))
+
+    amb_base = datetime(2026, 11, 22, 10, 0, 0)
+
+    # 1) 两段路线都落在同一局的时间窗里、结束时间差相同：拒绝绑定。
+    aconn, amb = new_recorder("ambiguous-same")
+    match_x = storage.insert_match(aconn, {"started_at": f"{amb_base:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{amb_base + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    drive(amb, amb_base + timedelta(minutes=5), amb_base + timedelta(minutes=20, seconds=-10))
+    drive(amb, amb_base + timedelta(minutes=5), amb_base + timedelta(minutes=20, seconds=10))
+    logs_before = len(amb.logs)
+    amb.bind_match(match_x)
+    for _ in range(5):  # 同一局反复触发：日志不能每次一行
+        amb.bind_match(match_x)
+    ambiguous_logs = [line for line in amb.logs[logs_before:] if "分不清" in line]
+    out["同一局附近有两段路线：分不清就不配（不写库、不设编号）"] = (
+        storage.route_of(aconn, match_x) is None and route_rows(aconn, match_x) == (0, 0, 0)
+        and all(item["match_id"] is None for item in amb.completed))
+    out["歧义时不把编号留给下一局"] = not amb.unbound
+    out[f"歧义日志说清候选数、连续触发也只有一行（{len(ambiguous_logs)} 行）"] = (
+        len(ambiguous_logs) == 1 and "2 段路线" in ambiguous_logs[0] and "分不清" in ambiguous_logs[0])
+    aconn.close()
+
+    # 2) 两段路线都合法、一近一远：仍然拒绝，证明不是"取最近"。
+    nconn, near = new_recorder("ambiguous-near")
+    match_y = storage.insert_match(nconn, {"started_at": f"{amb_base:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{amb_base + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    drive(near, amb_base + timedelta(minutes=2), amb_base + timedelta(minutes=20, seconds=5))
+    drive(near, amb_base + timedelta(minutes=2), amb_base + timedelta(minutes=20, seconds=240))
+    near.bind_match(match_y)
+    out["两段路线一近一远也不取最近的：仍不配"] = (
+        storage.route_of(nconn, match_y) is None and route_rows(nconn, match_y) == (0, 0, 0)
+        and all(item["match_id"] is None for item in near.completed))
+    nconn.close()
+
+    # 3) 一段路线同时像两个等着的对局：拒绝，并把等着的编号全部丢掉（不留给下一局）。
+    pconn, pending = new_recorder("ambiguous-pending")
+    match_p1 = storage.insert_match(pconn, {"started_at": f"{amb_base:%Y-%m-%d %H:%M:%S}",
+                                            "ended_at": f"{amb_base + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+                                            "map": "奥林匹斯"})
+    match_p2 = storage.insert_match(pconn, {"started_at": f"{amb_base:%Y-%m-%d %H:%M:%S}",
+                                            "ended_at": f"{amb_base + timedelta(minutes=22):%Y-%m-%d %H:%M:%S}",
+                                            "map": "奥林匹斯"})
+    pending.bind_match(match_p1)  # 两局都还没配上路线，先等在这里
+    pending.bind_match(match_p2)
+    drive(pending, amb_base, amb_base + timedelta(minutes=21))
+    first_session = pending.completed[-1]
+    out["一段路线像两个等着的对局：不配，编号也不留给下一局"] = (
+        first_session["match_id"] is None and not pending.unbound
+        and storage.route_of(pconn, match_p1) is None and storage.route_of(pconn, match_p2) is None
+        and route_rows(pconn, match_p1) == (0, 0, 0) and route_rows(pconn, match_p2) == (0, 0, 0))
+    drive(pending, amb_base + timedelta(minutes=40), amb_base + timedelta(minutes=60))
+    out["歧义丢掉编号后，下一段路线也不会去接"] = pending.completed[-1]["match_id"] is None
+    pconn.close()
+
+    # 4) 只有一段合法：正常绑定并写库（唯一候选才配）。
+    oconn, single = new_recorder("ambiguous-single")
+    match_z = storage.insert_match(oconn, {"started_at": f"{amb_base:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{amb_base + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    drive(single, amb_base + timedelta(minutes=3), amb_base + timedelta(minutes=20, seconds=4))
+    single.bind_match(match_z)
+    out["只有一个合法候选时正常配对"] = (
+        storage.route_of(oconn, match_z) is not None and single.completed[-1]["match_id"] == match_z)
+    oconn.close()
+
     # 3.7 风暴点掩码撤出正式配置：生产路线不再加载 storm-point-s31-mask.png，也不跑 A*；
     # 另外两张掩码仍在配置里，但只有全地图录像证据（风险已知，不删）。
     cfg = routes.load_route_config()

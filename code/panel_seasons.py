@@ -87,7 +87,8 @@ def table_row(row):
 
 def import_state(active):
     """录入时记录程序报告的状态（season_import.report 写、面板每 3 秒读一次）。
-    没开时 None；开着但一直没报告，就按“等待数据页”；超过 STATUS_STALE_SECONDS 没更新，说“等待记录程序响应”。"""
+    没开时 None；开着但一直没报告，就按“等待数据页”；只有需要持续更新的阶段超过
+    STATUS_STALE_SECONDS 没更新才说“等待记录程序响应”——“已存”（stored）是终态，停多久都照常显示。"""
     if not active:
         return None
     state = season_import.status()
@@ -98,7 +99,7 @@ def import_state(active):
         age = (datetime.now() - datetime.fromisoformat(state["updated_at"])).total_seconds()
     except (KeyError, TypeError, ValueError):
         age = 0
-    if age > season_import.STATUS_STALE_SECONDS:
+    if season_import.stale(state.get("stage"), age):
         return {**state, "stage": "stale", "message": "等待记录程序响应"}
     return state
 

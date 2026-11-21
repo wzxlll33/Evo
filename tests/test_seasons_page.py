@@ -120,6 +120,15 @@ def main():
     status = client.get("/seasons/status").get_json()
     out[f"状态接口：存下后是 stored，待核对数量照常（{status['state']['stage']}，{status['pending']} 项）"] = (
         status["state"]["stage"] == "stored" and status["pending"] == 2)
+    # R15B 阻断项 B：已存是终态。页面停在数据页上 10 分钟没新报告，也要照常显示存下的结果，
+    # 不能误报"等待记录程序响应"。
+    season_import.report("stored", "已存为待核对（第 30 赛季 全部）", "4:3", 1920, 1080,
+                         now=datetime.now() - timedelta(minutes=10), force=True)
+    status = client.get("/seasons/status").get_json()
+    long_text = text(client.get("/settings").get_data(as_text=True))
+    out[f"已存 10 分钟没新报告仍是 stored，不误报\"等待记录程序响应\"（{status['state']['stage']}）"] = (
+        status["state"]["stage"] == "stored"
+        and "当前状态：已存为待核对（第 30 赛季 全部）" in long_text)
     season_import.report("page_not_recognized", "未识别到数据页", "4:3", 1920, 1080,
                          now=datetime.now() - timedelta(seconds=season_import.STATUS_STALE_SECONDS + 1), force=True)
     status = client.get("/seasons/status").get_json()

@@ -319,8 +319,9 @@ def write_rate_checks():
 
 
 def write_failure_checks():
-    """R15 §3.6：report() 写不进设置文件（磁盘满、settings.json 被占）不能抛进记录主循环，日志有界；
-    面板 30 秒没更新就改成"等待记录程序响应"，不能一直显示旧的（包括"已存"）。"""
+    """R15 §3.6 + R15B 阻断项 B：report() 写不进设置文件（磁盘满、settings.json 被占）不能抛进记录主循环，
+    日志有界；面板只有"需要记录程序持续更新"的阶段超过 30 秒才说"等待记录程序响应"，"已存"是终态，
+    停 30 秒、10 分钟都照常显示存下的结果。"""
     import contextlib
     import io as _io
 
@@ -354,14 +355,43 @@ def write_failure_checks():
         "写不进设置文件：日志里写出原因": bool(lines) and "磁盘满了" in lines[0],
         "写不进设置文件：clear_status() 不抛": True,
     }
-    fresh = {"stage": "stored", "message": "已存为待核对", "game_aspect": "4:3",
-             "screenshot_size": "1920×1080", "updated_at": datetime.now().isoformat(timespec="seconds")}
-    old = {**fresh, "updated_at": (datetime.now() - timedelta(seconds=31)).isoformat(timespec="seconds")}
-    with mock.patch.object(season_import, "status", return_value=old):
-        state = panel_seasons.import_state(True)
-        out[f"面板：stored 超过 30 秒没更新，不再显示旧的（{state['stage']}）"] = state["stage"] == "stale"
-    with mock.patch.object(season_import, "status", return_value=fresh):
-        out["面板：30 秒内照常显示报告的状态"] = panel_seasons.import_state(True)["stage"] == "stored"
+
+    def panel(state):
+        with mock.patch.object(season_import, "status", return_value=state):
+            return panel_seasons.import_state(True)
+
+    def state(stage, message, when):
+        return {"stage": stage, "message": message, "game_aspect": "16:9", "screenshot_size": "1920×1080",
+                "updated_at": when.isoformat(timespec="seconds")}
+
+    writes = []
+    season_import._last_report, season_import._pending = None, None
+    stamp = datetime(2026, 11, 21, 20, 0, 0)
+    with mock.patch.object(season_import.app_settings, "set_value",
+                           side_effect=lambda k, v: writes.append((k, v))):
+        season_import.report("stored", "已存为待核对（第 30 赛季 全部）", "16:9", 1920, 1080, stamp, force=True)
+        season_import.report("page_not_recognized", "未识别到数据页", "16:9", 1920, 1080,
+                             stamp + timedelta(seconds=3))
+    out["stored 之后的新报告会替换终态（写盘 2 次，第二次是新状态）"] = (
+        len(writes) == 2 and writes[0][1]["stage"] == "stored" and writes[1][1]["stage"] == "page_not_recognized")
+    stored = {**writes[0][1]}
+
+    for label, seconds in (("31 秒", 31), ("10 分钟", 600)):
+        old = {**stored, "updated_at": (datetime.now() - timedelta(seconds=seconds)).isoformat(timespec="seconds")}
+        got = panel(old)
+        out[f"面板：stored 过了 {label} 仍是 stored，不误报没响应（{got['stage']}）"] = got["stage"] == "stored"
+
+    limit = season_import.STATUS_STALE_SECONDS + 1
+    for stage, message in (("waiting_page", "等待数据页"), ("stabilizing", "数字稳定中")):
+        got = panel(state(stage, message, datetime.now() - timedelta(seconds=limit)))
+        out[f"面板：{stage} 超过 {limit} 秒变 stale（{got['stage']}）"] = got["stage"] == "stale"
+
+    fresh = state("page_not_recognized", "未识别到数据页", datetime.now())
+    out["面板：stored 被新的非终态报告替换后按新状态显示"] = panel(fresh)["stage"] == "page_not_recognized"
+    out["面板：30 秒内照常显示报告的状态"] = panel({**stored, "updated_at": datetime.now().isoformat(
+        timespec="seconds")})["stage"] == "stored"
+    with mock.patch.object(season_import, "status", return_value=None):
+        out["面板：状态清掉后不再显示旧的 stored"] = panel_seasons.import_state(True)["stage"] == "waiting_page"
     out["面板：录入模式没开时不显示状态"] = panel_seasons.import_state(False) is None
     season_import._write_error = None
     return out
