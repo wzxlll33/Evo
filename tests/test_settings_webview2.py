@@ -15,16 +15,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
-import webview
-from werkzeug.serving import make_server
+try:
+    import webview
+    from werkzeug.serving import make_server
+except ImportError:  # 没装 pywebview / werkzeug：这项跳过（tests/run_all.py 里算跳过）
+    webview = None
 
 import app_window
 import panel_app
 import storage
+import webview2
 from app_window import WindowApi
 
 
 def main():
+    # 没有 WebView2 的电脑（或没装 pywebview 的开发机）跳过：这是可选的真实 DOM 验证，不是 Evo 的运行依赖。
+    if webview is None:
+        print("  ⏭ 跳过：没装 pywebview，真实 WebView2 点击测试不跑")
+        return None
+    if not webview2.installed_version():
+        print("  ⏭ 跳过：这台电脑没有 WebView2（或版本太旧），真实点击测试不跑")
+        return None
     tmp_parent = ROOT / ".tmp"
     tmp_parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="evo-webview2-", dir=tmp_parent))
@@ -82,13 +93,14 @@ def main():
                 "return !!e && !e.hidden && e.textContent.indexOf('没有成功打开系统浏览器')>=0;})()")
             fail_next[0] = False
 
-            # 2) 顶栏派圈助手
-            js("document.getElementById('partner-open').click()")
+            # 2) 设置页鸣谢卡片里的派圈助手：点开、点关闭。
+            #    0.6.2 起顶栏没有派圈助手按钮了（只有总览页"关注我"一栏和设置页鸣谢卡片），所以这里点卡片上的按钮。
+            js("document.querySelector('[data-partner-open]').click()")
             result["partner_top_open"] = wait_js("document.getElementById('partner-dialog').open")
             js("document.querySelector('#partner-dialog [data-partner-close]').click()")
             result["partner_close"] = wait_js("document.getElementById('partner-dialog').open", False)
 
-            # 3) 鸣谢卡片派圈助手
+            # 3) 同一个按钮：Esc 关、点背景关
             js("document.querySelector('[data-partner-open]').click()")
             result["partner_card_open"] = wait_js("document.getElementById('partner-dialog').open")
             js("document.getElementById('partner-dialog').dispatchEvent("
@@ -166,8 +178,8 @@ def main():
     print(json.dumps(result, ensure_ascii=False, indent=2))
     print(f"临时目录已清理：{not tmp.exists()}")
     print("通过" if ok else "失败")
-    return 0 if ok and not tmp.exists() else 1
+    return bool(ok and not tmp.exists())
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(0 if main() else 1)  # main() 返回 True/False（run_all 按 is not False 判断），脚本入口转成 0/1

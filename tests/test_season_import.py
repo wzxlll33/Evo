@@ -152,9 +152,10 @@ SEASON_VALUES = {"games": 100, "wins": 5, "top5": 20, "damage": 2000, "damage_ma
 class FakeSeasonPage:
     """替身：不跑 OCR，只验证 4:3 下从录入模式到待核对的整条路。"""
 
-    def __init__(self, engine, values=None, on=True, player="ImperialHzd"):
+    def __init__(self, engine, values=None, on=True, player="ImperialHzd", lang=None):
         self.values = dict(SEASON_VALUES if values is None else values)
         self.on, self.player, self.reads = on, player, 0
+        self.lang = lang  # 0.6.2 起 SeasonPage 接受游戏语言（繁体），替身也要收
 
     def on_page(self, frame):
         return self.on
@@ -314,6 +315,55 @@ def write_rate_checks():
 
     conn.close()
     season_import._last_report, season_import._pending = None, None
+    return out
+
+
+def write_failure_checks():
+    """R15 §3.6：report() 写不进设置文件（磁盘满、settings.json 被占）不能抛进记录主循环，日志有界；
+    面板 30 秒没更新就改成"等待记录程序响应"，不能一直显示旧的（包括"已存"）。"""
+    import contextlib
+    import io as _io
+
+    import panel_seasons
+
+    season_import._last_report = None
+    season_import._pending = None
+    season_import._write_error = None
+    now = datetime(2026, 11, 21, 20, 0, 0)
+    calls = []
+
+    def broken(key, value):
+        calls.append((key, value))
+        raise OSError("磁盘满了")
+
+    bag = _io.StringIO()
+    crashed = False
+    with mock.patch.object(season_import.app_settings, "set_value", side_effect=broken), \
+            contextlib.redirect_stderr(bag):
+        for _ in range(30):
+            try:
+                season_import.report("stabilizing", "数字稳定中", "4:3", 1920, 1080, now)
+            except Exception:  # noqa: BLE001
+                crashed = True
+        season_import.clear_status()  # 也走写盘：不能抛
+    lines = [line for line in bag.getvalue().splitlines() if line.strip()]
+    out = {
+        "写不进设置文件：report() 不抛异常，记录主循环照常": not crashed,
+        f"写不进设置文件：30 帧只写盘有限次（{len(calls)} 次）": 0 < len(calls) <= 2,
+        f"写不进设置文件：日志有界，只打一行（{len(lines)} 行）": len(lines) == 1,
+        "写不进设置文件：日志里写出原因": bool(lines) and "磁盘满了" in lines[0],
+        "写不进设置文件：clear_status() 不抛": True,
+    }
+    fresh = {"stage": "stored", "message": "已存为待核对", "game_aspect": "4:3",
+             "screenshot_size": "1920×1080", "updated_at": datetime.now().isoformat(timespec="seconds")}
+    old = {**fresh, "updated_at": (datetime.now() - timedelta(seconds=31)).isoformat(timespec="seconds")}
+    with mock.patch.object(season_import, "status", return_value=old):
+        state = panel_seasons.import_state(True)
+        out[f"面板：stored 超过 30 秒没更新，不再显示旧的（{state['stage']}）"] = state["stage"] == "stale"
+    with mock.patch.object(season_import, "status", return_value=fresh):
+        out["面板：30 秒内照常显示报告的状态"] = panel_seasons.import_state(True)["stage"] == "stored"
+    out["面板：录入模式没开时不显示状态"] = panel_seasons.import_state(False) is None
+    season_import._write_error = None
     return out
 
 
@@ -508,7 +558,7 @@ def traditional_checks():
 def main():
     print("录入历史赛季数据（新表、录入模式、记录程序读数据页）")
     checks = {**table_checks(), **mode_checks(), **aspect_checks(), **feedback_checks(), **write_rate_checks(),
-              **replay_checks(), **import_checks()}
+              **write_failure_checks(), **replay_checks(), **import_checks()}
     shots = collect_checks()
     if shots is None:
         print(f"  ⏭ 截图部分跳过：找不到 {FOLDER}（截图只在开发者电脑上，不在仓库里）")

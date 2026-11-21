@@ -66,6 +66,7 @@ import test_watch_play
 import test_usage
 import test_weapons
 import test_webview2
+import test_settings_webview2
 
 TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）": test_light, "整晚重放": test_replay,
          "传奇识别": test_legends, "玩家名（区分账号）": test_player_name, "多账号（对照表和弹窗）": test_accounts,
@@ -75,6 +76,8 @@ TESTS = {"总结页停留": test_summary_page, "轻量（按需加载模型）":
          "一键更新（下载、核对、安装、恢复、面板）": test_updater,
          "国内渠道 Mirror酱（问版本、检查更新、一键更新、增量包、设置页、发版的文件清单）": test_mirrorchyan,
          "WebView2 检查（没有时问要不要装、不装用浏览器、不用 IE 内核、去掉 DLL 的下载标记）": test_webview2,
+         "设置页真实点击（WebView2 DOM：外链走 open_external、派圈助手弹窗、支持我；没有 WebView2 就跳过）":
+             test_settings_webview2,
          "游戏画面比例（16:10、4:3：换算、自动检测、设置页、整局重放）": test_aspect,
          "第 31 赛季的新界面（简体、16:10：大厅、经验值页改写成'RP'，一局排位整段重放）": test_season31,
          "游戏语言（规则按语言分开、认出游戏语言、设置页选游戏语言、匹配局不补段位）": test_game_lang,

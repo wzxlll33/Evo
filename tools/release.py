@@ -147,8 +147,22 @@ def sha256(path):
 
 
 def version_tuple(text):
-    """「0.5.5」→ (0, 5, 5)；测试版的后缀（「0.5.5b」）不参与比较（2026-11-08，同 update_check）。"""
+    """「0.5.5」→ (0, 5, 5)；这里只用来比 dist 里的旧压缩包，比发布号时都用正式版（三段数字）。"""
     return tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", str(text)).group(0).split("."))
+
+
+def is_release_version(text=APP_VERSION):
+    """正式版号只能是「0.6.2」这种三段数字。带字母后缀的（「0.6.3b」）是测试版：release.py 不打包、
+    不写 latest.json、不上架一键更新（2026-11-21；测试版从 beta 分支用 tools/build.py 打）。"""
+    return re.fullmatch(r"\d+\.\d+\.\d+", str(text or "").strip()) is not None
+
+
+def assert_release_version(text=APP_VERSION):
+    """版本号不是正式版就停下：免得把 0.6.3b 这种测试版打进正式发布流程。"""
+    if not is_release_version(text):
+        raise Stop(f"APP_VERSION={text} 是测试版号（带字母后缀）。release.py 只打正式版："
+                   "测试版从 beta 分支打包（python tools/build.py），不要改 APP_VERSION 发布；"
+                   "要发正式版先把 storage.py 的 APP_VERSION 改成三段数字")
 
 
 def old_packages():
@@ -209,6 +223,8 @@ def main():
     args = parser.parse_args()
 
     try:
+        assert_release_version()
+
         step(1, "检查代码是否都已提交")
         dirty = check_clean(args.allow_dirty)
         commit = git("rev-parse", "--short", "HEAD") + ("+改动" if dirty else "")

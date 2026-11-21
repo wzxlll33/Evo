@@ -4,7 +4,10 @@ Wiki 原图是 2048 × 2048 PNG。面板里地图约 745 像素宽，放大到 4
 2048 在 3 倍以上就开始糊（2026-11-08 用户反馈"地图太模糊"）。所以存成 3072：1–4 倍
 是接近真实的细节，再往上（最大 6 倍）是插值出来的，会慢慢变软。地图本身没变，
 只是把 Wiki 的 2048 用 Lanczos 放大到 3072 再压 JPEG（q90、渐进式），一张约 1.5 MB；
-不能用 WebP 省体积，WebView2 之外还有用浏览器打开面板的情况。"""
+不能用 WebP 省体积，WebView2 之外还有用浏览器打开面板的情况。
+
+原图来自 Apex Legends Wiki 的文件页；版权/许可状态（EA / Respawn 版权，Wiki 的 fair use
+说明不是 Evo 的授权）、原始文件名和查询日期见 assets/maps/LICENSE.txt。"""
 
 import argparse
 import hashlib

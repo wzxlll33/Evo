@@ -1,6 +1,9 @@
-"""导出匿名路线诊断 JSON：只含地图、矢量点、分段和处理配置。
+"""导出匿名路线诊断 JSON：只含地图、时间和位置，用于离线复现路线问题。
 
-不导出玩家名、队友名、账号 ID、伤害、截图或任何原始画面。用于离线复现路线问题。
+每个点只有时间（elapsed_ms）、位置（x/y，0–1 归一化）和置信度；段号只表示"这里断开了"。
+标记（route_marks）只导出时间、中性的种类（auto/death/manual/other）、位置和置信度：
+**不导出 label、note**，也不导出伤害、击杀、助攻、参与、EVO、RP、玩家名、队友名、
+账号 ID、截图或任何原始画面——这些字段在 SQL 里就不选，不是导出后再删。
 """
 from __future__ import annotations
 
@@ -17,6 +20,8 @@ from paths import DB_PATH  # noqa: E402
 from routes import load_route_config  # noqa: E402
 
 POINT_FIELDS = ("elapsed_ms", "x", "y", "confidence", "segment_id")
+MARK_FIELDS = ("elapsed_ms", "kind", "x", "y", "confidence")
+MARK_KINDS = {"auto", "death", "manual"}
 CONFIG_FIELDS = ("sample_seconds", "max_sample_seconds", "simplify_tolerance", "min_route_points")
 
 
@@ -57,8 +62,15 @@ def export(conn, match_id, cfg=None):
             break
     raw = _point_rows(conn, "route_raw_points", match_id)
     points = _point_rows(conn, "route_points", match_id)
-    marks = _rows(conn, "SELECT elapsed_ms,kind,label,confidence,x,y FROM route_marks "
+    # 只选中性字段：label（可能写着"伤害 1234、击杀 7"）和 note（可能带玩家名/原文）不读。
+    marks = _rows(conn, "SELECT elapsed_ms,kind,x,y,confidence FROM route_marks "
                         "WHERE match_id=? ORDER BY elapsed_ms", match_id)
+    if marks:
+        marks = [
+            {**{k: mark.get(k) for k in MARK_FIELDS},
+             "kind": mark["kind"] if mark.get("kind") in MARK_KINDS else "other"}
+            for mark in marks
+        ]
     data = {
         "format": "evo-route-diag/1",
         "match": {
@@ -74,11 +86,12 @@ def export(conn, match_id, cfg=None):
         },
         "config": {k: cfg.get(k) for k in CONFIG_FIELDS if k in cfg}
                   | {"matcher": {k: v for k, v in cfg.get("matcher", {}).items() if not k.startswith("_")}},
-        "route_raw_points": raw if raw is not None else [],
+        "route_raw_points": ([{k: p.get(k) for k in POINT_FIELDS} for p in raw]
+                             if raw is not None else []),
         "route_points": [{k: p.get(k) for k in POINT_FIELDS} for p in (points or [])],
         "route_marks": marks or [],
         "raw_available": raw is not None,
-        "note": ("原始定位点不可用：这局是旧版本数据库，只存了简化点。" if raw is None else ""),
+        "raw_hint": ("原始定位点不可用：这局是旧版本数据库，只存了简化点。" if raw is None else ""),
     }
     return data
 

@@ -291,6 +291,17 @@ def tell_user(text):
         print(text)
 
 
+def blocked_data_dir(error):
+    """数据文件夹写不进去：在打开数据库之前拦住，给出看得见的提示（打包版弹窗、源码版打印），然后退出。
+    不能悄悄换个文件夹新建一个空 evo.db——那会把玩家的战绩当成新玩家（R15 §3.5）。"""
+    text = str(error)
+    try:
+        print(text)
+    except Exception:  # noqa: BLE001 没有终端的打包环境
+        pass
+    tell_user(text)
+
+
 # ---------- 图标 ----------
 
 def load_icons():
@@ -632,6 +643,11 @@ def check_images(paths, log):
 
 def main():
     multiprocessing.freeze_support()  # 打包成 exe 后，子程序要靠这一行才能正常启动
+    try:
+        paths.require_data_dir()  # 数据文件夹写不进去就在这里停住（还没打开数据库）
+    except paths.DataDirError as e:
+        blocked_data_dir(e)
+        return 1
     parser = argparse.ArgumentParser(description="Evo：托盘图标 + 后台自动记录")
     parser.add_argument("--game", nargs="+", default=sorted(GAME_PROCESSES),
                         help="把哪些进程当作游戏（测试用，默认 Apex 的进程名）")
@@ -797,4 +813,4 @@ if __name__ == "__main__":
         sys.__excepthook__(kind, value, tb)
 
     sys.excepthook = _crash_hook
-    main()
+    sys.exit(main())  # 数据文件夹不能用时 main() 返回 1：源码运行、打包版（Evo.exe）都把错误码交给系统

@@ -16,7 +16,7 @@ import queue
 import threading
 import ctypes
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from time import perf_counter
 
@@ -31,6 +31,23 @@ END_SCREENS = {"eliminated", "champion", "summary", "xp", "squad_out", "lobby"}
 ZERO_STATE_FIELDS = {"kills", "assists", "participation", "damage"}
 ROUTE_EVENT_FIELDS = ("kills", "assists")  # 面板在路线图上单独画形状的两项（击杀、助攻）
 DEATH_STATE = "成盒"  # 与 in_match.STATE_DEAD 同一个词（那一局里自己成盒 = 死亡）
+# 路线段和对局怎么配对（2026-11-21）：只按"这一局的编号 + 时间窗"配，绝不按先后顺序拿一个凑。
+# 一局有地图、下一局没地图时（A/B/C 里的 B），以前是先进先出：C 的路线会被记到 B 上、A 的路线可能
+# 被记到 B 上，整条路线挂错对局。路线段的结束时间和这一局结束时间相差这么多秒以内才算同一局。
+BIND_GRACE = 300
+BIND_KEEP = 900  # 没配上对的路线段/对局留这么久，过期就丢掉：宁可没有路线，也不配给下一局
+# 赛后读状态块（只读右上角/EVO 的小块）只在这两种画面上做：大厅、下一局的开局画面。
+# 总结页、经验值页、淘汰画面、冠军横幅、成盒观战、认不出的画面都不读：那时候玩家在等结果/在看别人，
+# 录屏里这几秒的右上角还会变，以前会在这些画面上抢 CPU、读进无意义的状态。
+IDLE_SCREENS = frozenset({"lobby", "match_start"})
+
+
+def _parse_time(text):
+    """数据库里的时间（"2026-11-06 20:00:00"）→ datetime；空值或格式不对返回 None。"""
+    try:
+        return datetime.strptime(str(text), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
 
 
 def thin_by_time(jobs, limit):
@@ -206,6 +223,21 @@ def point_at_time(points, elapsed_ms):
             "stale": age > 0, "position_age_ms": age}
 
 
+def _break_at_deaths(points, raw_points, deaths):
+    """死亡（成盒）那一刻把路线断开：死亡之后的点另给一个段号，面板就不会画一条跨过死亡的直线。
+
+    段号沿用原来的编号（配准器自己也会分段），只在死亡之后的点上顺延，两段之间不连线。"""
+    deaths = sorted(d for d in deaths if d is not None)
+    if not deaths:
+        return points, raw_points
+    highest = max([int(p.get("segment_id") or 0) for p in [*points, *raw_points]] or [0])
+    for item in [*points, *raw_points]:
+        crossed = sum(1 for when in deaths if item.get("elapsed_ms") is not None and item["elapsed_ms"] > when)
+        if crossed:
+            item["segment_id"] = highest + crossed
+    return points, raw_points
+
+
 class RouteWorker:
     """单线程持续配准。满队列不阻塞截屏线程；RouteRecorder 会自动降低采样频率。"""
 
@@ -333,10 +365,12 @@ class RouteRecorder:
         self.worker = RouteWorker(self.cfg, log)
         self.current = None
         self.completed = deque()
+        # 已经存下、但路线还没结束时对局：{match_id, at}。不按先后取，配不上的到期就丢。
         self.unbound = deque()
         self.sessions = {}
         self.next_session = 1
         self.missing_warned = set()
+        self.bind_warned = set()  # 配对失败的提示每种只说一次（不让日志每帧刷）
 
     def update(self, screen, frame, now, active, map_name):
         self._drain()
@@ -344,7 +378,9 @@ class RouteRecorder:
                      and (now - self.current["started"]).total_seconds() > 60)
         if self.current is not None and (screen in END_SCREENS or new_start):
             self._finish(now)
-        if not active or not map_name:
+        # 结束画面（总结、经验值、淘汰、冠军横幅、回大厅）上不能重新开一局：以前这里会把刚结束的那局
+        # 又开一段空路线，等下一次配对时挂到别的编号上。
+        if not active or not map_name or screen in END_SCREENS:
             return
         if self.current is None:
             self._start(map_name, now)
@@ -352,6 +388,11 @@ class RouteRecorder:
             self._finish(now)
             self._start(map_name, now)
         session = self.current
+        if session.get("dead"):
+            # 自己成盒以后：小地图上的自己不动了，观战看到的是别人；这一段不再取位置、不读 EVO，
+            # 也不再交右上角。死亡时间已经记下，复活（重新看到自己的界面）后另开一段。
+            session["next_sample"] = 0.0
+            return
         elapsed = (now - session["started"]).total_seconds()
         if elapsed < session["next_sample"]:
             return
@@ -371,21 +412,77 @@ class RouteRecorder:
         session["next_sample"] = elapsed + self.worker.interval()
 
     def bind_match(self, match_id):
-        """PostMatch 每记下一局调用；路线可能先结束，也可能这一帧稍后才看到结束画面。"""
+        """PostMatch 每记下一局调用：只把这一局配给它自己的路线段，配不上就等（或丢掉），不按顺序凑。
+
+        以前这里拿"第一个还没配对的路线段"，`_finish` 又拿"第一个还没配对的对局"（先进先出）：
+        A 局（有地图）、B 局（没地图）、C 局（有地图）时，C 的路线段会配给 B 的编号，
+        A 的路线段也可能配到 B 上——路线图挂到错的对局下面。现在只按编号查数据库里的时间窗：
+        路线段的结束时间要和这一局的结束时间相差 BIND_GRACE 秒以内，多个候选取最接近的那个。"""
         self._drain()
-        target = next((s for s in self.completed if s["match_id"] is None), None)
-        if target is None:
-            self.unbound.append(match_id)
-        else:
+        window = self._match_window(match_id)
+        if window is None:
+            self._warn("no_match", f"⚠ 行进路线：数据库里找不到编号 {match_id}，这局不配路线")
+            return
+        target, best = None, None
+        for session in self.completed:
+            if session["match_id"] is not None or not self._fits(session, window):
+                continue
+            gap = abs((session["ended"] - window[1]).total_seconds())
+            if best is None or gap < best:
+                target, best = session, gap
+        if target is not None:
             target["match_id"] = match_id
             self._save_if_ready(target)
+            return
+        current = self.current
+        if current is not None and current["match_id"] is None and self._fits(current, window, ended=False):
+            # 这一帧路线还没结束（比如经验值页补记的局，路线要等回大厅才结束）：先认下编号，结束时再存。
+            current["match_id"] = match_id
+            return
+        self.unbound.append({"match_id": match_id, "at": datetime.now()})
+        while len(self.unbound) > 8:
+            self.unbound.popleft()
+        self._warn("no_route", f"⚠ 行进路线：编号 {match_id} 这局没有对应的路线段（没认出地图，或者路线先结束了）")
+
+    def _match_window(self, match_id):
+        """数据库里这一局的时间窗 (开始, 结束)；读不到返回 None。开始时间常常没有，就当作和结束一样。"""
+        try:
+            row = storage.get_match(self.conn, match_id)
+        except Exception:
+            return None
+        if row is None:
+            return None
+        ended = _parse_time(row["ended_at"])
+        if ended is None:
+            return None
+        return _parse_time(row["started_at"]) or ended, ended
+
+    @staticmethod
+    def _fits(session, window, ended=True):
+        """这个路线段是不是这一局的：路线段的结束时间（还没结束时看开始时间）要落在对局时间窗附近。"""
+        started, finish = window
+        if ended:
+            if session["ended"] is None:
+                return False
+            gap = abs((session["ended"] - finish).total_seconds())
+            if gap > BIND_GRACE:
+                return False
+            return session["started"] <= finish + timedelta(seconds=BIND_GRACE)
+        # 还没结束的路线段：只认开始时间在这一局结束之前（之后开始的下一局，不能算成这一局）
+        return session["started"] <= finish + timedelta(seconds=30)
+
+    def _warn(self, key, message):
+        if key not in self.bind_warned:
+            self.bind_warned.add(key)
+            self.log(message)
 
     def _start(self, map_name, now):
         item = self.cfg["maps"].get(map_name) or {}
         session = {"id": self.next_session, "map_name": map_name, "map_asset": item.get("file", ""),
                    "started": now, "ended": None, "next_sample": 0.0, "pending": 0, "points": [],
                    "match_id": None, "saved": False, "top_jobs": deque(), "evo_jobs": deque(),
-                   "state_jobs": [], "last_evo_thumb": None, "states": [], "last_state": {}}
+                   "state_jobs": [], "last_evo_thumb": None, "states": [], "last_state": {},
+                   "dead": False, "deaths": []}
         self.next_session += 1
         self.current = session
         self.sessions[session["id"]] = session
@@ -393,12 +490,30 @@ class RouteRecorder:
     def _finish(self, now):
         if self.current is None:
             return
-        if self.current["match_id"] is None and self.unbound:
-            self.current["match_id"] = self.unbound.popleft()
         self.current["ended"] = now
+        if self.current["match_id"] is None:
+            self._bind_completed(self.current)
         self.completed.append(self.current)
         self._save_if_ready(self.current)
         self.current = None
+
+    def _bind_completed(self, session):
+        """路线段结束时，看有没有先存下、还等着配对的同一局（只按时间窗，不按先后）。"""
+        window_now = session["ended"]
+        best, target = None, None
+        for item in list(self.unbound):
+            if (datetime.now() - item["at"]).total_seconds() > BIND_KEEP:
+                self.unbound.remove(item)  # 过期就丢：不留给下一局
+                continue
+            window = self._match_window(item["match_id"])
+            if window is None or not self._fits(session, window):
+                continue
+            gap = abs((window_now - window[1]).total_seconds())
+            if best is None or gap < best:
+                best, target = gap, item
+        if target is not None:
+            self.unbound.remove(target)
+            session["match_id"] = target["match_id"]
 
     def _drain(self):
         while True:
@@ -415,7 +530,7 @@ class RouteRecorder:
 
     def record_top(self, snip, now):
         """右上角发生变化时只保留小块和时间；OCR 留到非战斗阶段做。"""
-        if self.current is None:
+        if self.current is None or self.current.get("dead"):
             return
         elapsed_ms = max(0, round((now - self.current["started"]).total_seconds() * 1000))
         self.current["top_jobs"].append((elapsed_ms, snip))
@@ -424,14 +539,25 @@ class RouteRecorder:
     def record_state(self, state, now):
         """存活 / 倒地 / 成盒 变了：只记时间和状态，位置赛后按时间从路线上取。
 
-        对局中的状态判断不花 OCR，所以这一步几乎没有代价；成盒会变成路线图上的"死亡"标记。"""
+        对局中的状态判断不花 OCR，所以这一步几乎没有代价；成盒会变成路线图上的"死亡"标记。
+        成盒以后停止取位置（观战时小地图不是自己的位置），复活后重新开始，并且换一段：
+        路线图上不会有一条直线跨过死亡。"""
         if self.current is None:
             return
-        elapsed_ms = max(0, round((now - self.current["started"]).total_seconds() * 1000))
-        jobs = self.current["state_jobs"]
+        session = self.current
+        elapsed_ms = max(0, round((now - session["started"]).total_seconds() * 1000))
+        jobs = session["state_jobs"]
         if jobs and jobs[-1][0] == elapsed_ms and jobs[-1][1] == state:
             return
         jobs.append((elapsed_ms, state))
+        if state == DEATH_STATE:
+            if not session.get("dead"):
+                session["dead"] = True
+                session.setdefault("deaths", []).append(elapsed_ms)
+        elif session.get("dead"):
+            # in_match 只有在重新看到自己的传奇时才把状态改回存活：这就是"确认复活"。
+            session["dead"] = False
+            session["next_sample"] = 0.0  # 复活后马上重新定位，不等下一个采样间隔
 
     def record_evo(self, crop, now):
         """低频保存发生变化的 EVO 小块到内存；不落盘，赛后 OCR 完就释放。"""
@@ -453,8 +579,12 @@ class RouteRecorder:
         if len(jobs) > max(2, limit):
             self.current[key] = deque(thin_by_time(jobs, limit))
 
-    def idle_step(self, hud):
-        """非战斗画面每轮最多读一个状态块，避免和总结页争抢 CPU。"""
+    def idle_step(self, hud, screen=None):
+        """非战斗画面每轮最多读一个状态块，避免和总结页争抢 CPU。
+
+        只在白名单画面（大厅、开局画面）上做：总结页/经验值页/淘汰画面/冠军横幅/观战/认不出的画面都不做。"""
+        if screen not in IDLE_SCREENS:
+            return False
         self._drain()
         session = next((s for s in self.completed if not s["saved"] and (s["top_jobs"] or s["evo_jobs"])), None)
         if session is None:
@@ -565,9 +695,17 @@ class RouteRecorder:
         if (session["saved"] or session["ended"] is None or session["match_id"] is None
                 or session["pending"] or session["top_jobs"] or session["evo_jobs"]):
             return
+        # 最后一道闸：写数据库之前再核对一次时间窗。宁可这局没有路线，也不能覆盖/挂到别的对局上。
+        window = self._match_window(session["match_id"])
+        if window is None or not self._fits(session, window):
+            session["saved"] = True
+            self._warn("mismatch", f"⚠ 行进路线：路线段和编号 {session['match_id']} 的时间对不上，不写入（免得挂错对局）")
+            return
         raw_points = sorted(session["points"], key=lambda p: p["elapsed_ms"])
         raw_count = len(raw_points)
         points = simplify(raw_points, self.cfg["simplify_tolerance"]) if raw_points else []
+        if session.get("deaths"):
+            points, raw_points = _break_at_deaths(points, raw_points, session["deaths"])
         uncertain_edges = 0
         map_info = self.cfg.get("maps", {}).get(session["map_name"], {})
         mask_name = map_info.get("mask")
@@ -619,9 +757,13 @@ class RouteRecorder:
             for session in self.completed:
                 session["pending"] = 0
             self.log("⚠ 行进路线后台仍在结束最后一张定位；已用现有点保存，不继续等待")
-        if hud is not None:
-            while self.idle_step(hud):
-                pass
+        dropped = 0
+        for session in self.completed:
+            dropped += len(session["top_jobs"]) + len(session["evo_jobs"])
+            session["top_jobs"].clear()
+            session["evo_jobs"].clear()
+        if dropped:
+            self.log(f"⚠ 行进路线：结束前还有 {dropped} 个状态块没读，这局只保存已经读到的（不在别的画面上做 OCR）")
         for session in list(self.completed):
             self._save_if_ready(session)
 

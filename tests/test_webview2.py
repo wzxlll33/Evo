@@ -234,18 +234,33 @@ def unblock_checks():
         for path in files:
             mark(path)
         stuck = []
-        with mock.patch.object(webview2.os, "remove", side_effect=PermissionError("拒绝访问")):
+
+        def denied(mark):
+            """模拟程序文件夹不能写入：有标记的删不掉（PermissionError），没标记的照旧 FileNotFoundError。"""
+            if os.path.exists(mark):
+                raise PermissionError("拒绝访问")
+            raise FileNotFoundError(mark)
+
+        with mock.patch.object(webview2.os, "remove", side_effect=denied):
             webview2.unblock(stuck.append, root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    return {
-        "带着标记：Python.Runtime.dll 加载不了（和玩家日志里一样的报错）": "Failed to resolve Python.Runtime.Loader.Initialize" in before,
+    checks = {
         "去掉标记：pythonnet、clr_loader、webview 里的 4 个 DLL，记进日志": removed == 4 and len(logs) == 1 and "4 个" in logs[0],
         "去掉以后：Python.Runtime.dll 能加载，文件内容没变": after == "OK" and unchanged,
         "别的文件夹里的文件不动": left,
         "再启动一次：没有要去掉的，日志里不写": removed_again == 0 and again == [],
-        "去不掉（程序文件夹不能写入）：日志里说窗口可能打不开": len(stuck) == 1 and "去不掉" in stuck[0] and "4 个" in stuck[0],
+        "去不掉（程序文件夹不能写入）：日志里说窗口可能打不开": len(stuck) == 1 and "去不掉" in stuck[0]
+            and "4 个" in stuck[0],
     }
+    blocked = "Failed to resolve Python.Runtime.Loader.Initialize" in before
+    if blocked:
+        checks["带着标记：Python.Runtime.dll 加载不了（和玩家日志里一样的报错）"] = True
+    else:
+        # 带下载标记的 DLL 加载不了是 Windows 的安全策略（SmartScreen / 加载器检查）。
+        # 有的机器（比如开发机装了别的 .NET 策略或组件）不拦，这时这一项没法在本机验证，如实跳过，不假装通过。
+        print("  ⏭ 这台电脑不拦带下载标记的 DLL（加载结果：%r），这一项没法在本机验证" % before)
+    return checks
 
 
 def main():

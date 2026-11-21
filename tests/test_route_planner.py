@@ -254,8 +254,8 @@ def main():
         print(("  ✅ " if ok else "  ❌ ") + name)
     bad = sum(not ok for ok in checks.values())
     print(f"\n{len(checks) - bad} 通过、{bad} 失败、0 跳过")
-    return 0 if bad == 0 else 1
+    return bad == 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(0 if main() else 1)

@@ -5,6 +5,7 @@
 所以按了按钮几秒内生效，游戏还没开时也能先按。这个文件不加载识别用的库：托盘程序和面板也会用它。
 """
 
+import sys
 from datetime import datetime, timedelta
 
 import app_settings
@@ -15,9 +16,11 @@ STATUS_KEY = "season_import_status"  # 记录程序现在卡在哪一步（面�
 STATUS_SECONDS = 10  # 状态没变也最多这么久写一次，不能逐帧写文件
 STATUS_STALE_SECONDS = 30  # 这么久没更新 = 记录程序没在跑/没响应
 MIN_WRITE_SECONDS = 2.0  # 两次写盘至少隔这么久；中间的只留最新一条，等下一次再写
+WRITE_ERROR_SECONDS = 60  # 写不进设置文件时，同类错误最多这么久说一次（不能每帧刷日志）
 
 _last_report = None  # (内容, 时刻)：只在记录程序这个进程里用
 _pending = None  # (内容, 数据, 时刻)：还没到 2 秒，先留着的最新状态
+_write_error = None  # (错误文字, 上次打印的时刻)：写不进设置文件（磁盘满、文件被占用）时用
 
 
 def start(now=None):
@@ -33,11 +36,28 @@ def stop():
     clear_status()
 
 
+def _write_failed(exc, now):
+    """状态写不进设置文件（磁盘满、settings.json 被别的程序占着）：记录照常，只把这件事说一次。
+    不能在记录主循环里抛异常，也不能每帧打一行（R15 §3.6）。"""
+    global _write_error
+    message = f"数据页状态写不进设置文件（{exc}）。记录照常，只是面板上看不到最新一步。"
+    if (_write_error is None or _write_error[0] != message
+            or (now - _write_error[1]).total_seconds() >= WRITE_ERROR_SECONDS):
+        _write_error = (message, now)
+        try:
+            print(message, file=sys.stderr)
+        except Exception:  # noqa: BLE001 没有 stderr 的打包环境
+            pass
+
+
 def _write(key, payload, now):
     global _last_report, _pending
-    _last_report = (key, now)
+    _last_report = (key, now)  # 先记下：写失败也按原来的间隔重试，不在每一帧重写
     _pending = None
-    app_settings.set_value(STATUS_KEY, payload)
+    try:
+        app_settings.set_value(STATUS_KEY, payload)
+    except Exception as exc:  # noqa: BLE001 写盘失败不能把记录主循环带崩
+        _write_failed(exc, now)
 
 
 def report(stage, message, aspect, width, height, now=None, force=False):
@@ -92,8 +112,11 @@ def clear_status():
     global _last_report, _pending
     _last_report = None
     _pending = None
-    if status() is not None:
-        app_settings.set_value(STATUS_KEY, None)
+    try:
+        if status() is not None:
+            app_settings.set_value(STATUS_KEY, None)
+    except Exception:  # noqa: BLE001 清不掉也不要紧：面板按 updated_at 超过 30 秒当"没在响应"
+        pass
 
 
 def until():

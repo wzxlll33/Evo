@@ -59,6 +59,43 @@ SHELL_EXECUTE_ERRORS = {
 }
 
 
+def _external_url_problem(url):
+    """外链地址的唯一检查处：页面脚本调 open_external 时查一次，真正交给 ShellExecuteW 之前再查一次。
+
+    只放行 http:// 和 https://（主机名不能空）。控制字符、空白、引号、反斜杠、本地路径、UNC 路径、
+    file:、javascript:、data: 一律不打开——网页里的东西不能借这个接口启动别的程序或打开本地文件。"""
+    if not isinstance(url, str):
+        return "地址不是字符串"
+    url = url.strip()
+    if not url:
+        return "地址是空的"
+    if any(ch in url for ch in ("\r", "\n", "\t", "\0")):
+        return "地址里有控制字符"
+    if any(ch.isspace() for ch in url):
+        return "地址里有空白"
+    if any(ch in url for ch in ('"', "'", "\\", "`", "<", ">")):
+        return "地址里有引号、反斜杠或尖括号"
+    if url.startswith(("\\\\", "//")):
+        return "网络路径（UNC）不打开"
+    if len(url) > 2 and url[1] == ":" and url[0].isalpha():
+        return "本地文件路径不打开"
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        return "只允许 http:// 或 https:// 地址"
+    if not parts.netloc or not parts.hostname:
+        return "地址里没有主机名"
+    return None
+
+
+def _shell_execute(hwnd, url):
+    """真正调用 ShellExecuteW 的唯一一处（模块级私有函数）。调用之前再查一次地址，不信任调用方。"""
+    problem = _external_url_problem(url)
+    if problem:
+        raise ValueError(f"拒绝打开：{problem}")
+    _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+    return int(_shell32.ShellExecuteW(hwnd, "open", url, None, None, 1))  # SW_SHOWNORMAL
+
+
 def _external_log(message):
     """把外链调用写进 logs/evo.log；日志失败不能影响打开浏览器。"""
     try:
@@ -147,15 +184,15 @@ class WindowApi:
 
     def _shell_execute_on_ui(self, url):
         """在 WinForms UI 线程调用 ShellExecuteW，hwnd 用 Evo 窗口真实句柄。
-        返回 ShellExecuteW 的原始返回值；UI 调度或调用异常向上抛，由 open_external 兜底。"""
+        返回 ShellExecuteW 的原始返回值；UI 调度或调用异常向上抛，由 open_external 兜底。
+        地址在 UI 线程里、真正调用之前由 _shell_execute 再查一次：页面脚本就算能调到这个方法，也绕不过检查。"""
         result = {}
 
         def go():
             form = self._form()
             hwnd = form.Handle.ToInt64()
-            _user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
             _external_log(f"在 WinForms UI 线程调用 ShellExecuteW（hwnd={hwnd}，url={url}）")
-            result["code"] = _shell32.ShellExecuteW(hwnd, "open", url, None, None, 1)  # SW_SHOWNORMAL
+            result["code"] = _shell_execute(hwnd, url)
 
         self._on_ui(go)
         return int(result.get("code") or 0)
@@ -166,20 +203,12 @@ class WindowApi:
         返回 {"ok": bool, "url": str, "code": int|None, "error": str|None}，页面脚本不会因为异常崩掉。"""
         raw = url if isinstance(url, str) else ""
         try:
-            if not isinstance(url, str):
-                error = "地址不是字符串"
-                _external_log(f"拒绝：{error}；收到 {type(url).__name__}")
-                return {"ok": False, "url": "", "code": None, "error": error}
+            problem = _external_url_problem(url)
+            if problem is not None:
+                _external_log(f"拒绝：{problem}；收到 {raw!r}")
+                return {"ok": False, "url": raw.strip() if isinstance(raw, str) else "", "code": None,
+                        "error": problem}
             url = url.strip()
-            if any(ch in url for ch in ("\r", "\n", "\t", "\0")):
-                error = "地址里有控制字符"
-                _external_log(f"拒绝：{error}；收到 {raw!r}")
-                return {"ok": False, "url": url, "code": None, "error": error}
-            parts = urlsplit(url)
-            if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
-                error = "只允许 http:// 或 https:// 地址"
-                _external_log(f"拒绝：{error}；收到 {url!r}")
-                return {"ok": False, "url": url, "code": None, "error": error}
 
             _external_log(f"收到 {url}；在 WinForms UI 线程调用 ShellExecuteW")
             code = self._shell_execute_on_ui(url)

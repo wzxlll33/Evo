@@ -72,8 +72,9 @@
     "max_consecutive_misses": 3,
     "_轨迹过滤说明": "起点要连续三次在附近、变换尺度和角度也一致才采用；之后按相邻采样的时间限制最大位移。连续异常三次后允许在新位置重新确认，以兼容重生或长时间识别中断。失联超过 20 秒或连续 3 次没有定位结果就结束当前段，新位置重新确认后再开一段。"
   },
+  "_说明_mask": "只有电力区域、残月两张掩码接在正式配置里（保存路线时可选地绕开山体/海）。风暴点的 P1 原型掩码 2026-11-21（R15）撤出正式配置：自动分割把大量可走地面误判成山体，录像里 A* 常找不到路；文件留在 assets/maps 作诊断证据，config 不引用。三张掩码都没有实战路线录像验证，只是风险已知；没有掩码的地图照旧只存定位点、按断段处理。",
   "maps": {
-    "风暴点": {"file": "storm-point-s31.jpg", "version": "s31", "mask": "storm-point-s31-mask.png"},
+    "风暴点": {"file": "storm-point-s31.jpg", "version": "s31"},
     "电力区域": {"file": "e-district-night-s31.jpg", "version": "s31", "mask": "e-district-night-s31-mask.png"},
     "残月": {"file": "broken-moon-s31.jpg", "version": "s31", "mask": "broken-moon-s31-mask.png"},
     "世界尽头": {"file": "worlds-edge.jpg", "version": "latest"},

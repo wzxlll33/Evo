@@ -105,6 +105,7 @@ def main():
     checks.update(credits_checks(client))
     checks.update(external_link_checks(client))
     checks.update(window_api_checks())
+    checks.update(external_sink_checks())
     checks.update(webview_cache_checks())
     js_checks, js_skip = script_behaviour_checks(client)
     checks.update(js_checks)
@@ -163,7 +164,10 @@ def partner_checks(client):
         "点了弹出小程序码：弹窗里有码（读屏写着是什么）、扫码说明、关闭按钮":
             f'src="/static/{panel_app.PARTNER_QR}"' in dialog and 'alt="派圈助手的小程序码"' in dialog and "扫一扫" in dialog
 
-            and "data-partner-close" in dialog and 'querySelectorAll("[data-partner-open]")' in overview,
+            and "data-partner-close" in dialog
+            # 2026-11-21（R15）：打开弹窗改成事件委托（基础页里绑一次，设置页后渲染的按钮也能用）
+            and 'document.addEventListener("click"' in overview
+            and 'closest("#partner-open, [data-partner-open]")' in overview,
         "右上角不再有这个按钮（总览、战绩、数据、全体玩家、设置页）": all(
             "partner" not in page.split("</header>")[0] for page in [overview, *others]),
         "设置页鸣谢卡片里的派圈助手照样能弹出小程序码": 'id="partner-dialog"' in others[-1]
@@ -318,6 +322,69 @@ def window_api_checks():
             and "12345" in log_text and "github.com/Evo-Apex/Evo" in log_text,
         "外链代码已移除 explorer/Popen/explorer.exe": "_explorer_open" not in source
             and "subprocess.Popen" not in source and "explorer.exe" not in source,
+    }
+
+
+def external_sink_checks():
+    """外链真正的出口：模板里只调 open_external；真正调 ShellExecuteW 的只有 app_window._shell_execute，
+    它在最后一步再检查一次地址（空白、引号、反斜杠、本地路径、UNC、file:/javascript:/data:、没有主机名全拒绝）。"""
+    import inspect
+
+    source = Path(app_window.__file__).read_text(encoding="utf-8")
+    bad = ("https://x/a b", "https://x/a\tb", 'https://x/"q"', "https://x/it's",
+           "https://x/a\\b", "javascript:alert(1)", "data:text/html,x", "file:///C:/Windows/win.ini",
+           "C:\\Windows\\win.ini", "\\\\server\\share\\a.txt", "//server/share",
+           "http://", "https://", "/local/path", "ftp://x/", 42, None)
+    problems = {url: app_window._external_url_problem(url) for url in bad}
+    good = ["http://127.0.0.1:5000/", "https://github.com/Evo-Apex/Evo?tab=readme#top",
+            "  https://example.com/x  "]
+
+    api, form = _fake_api()
+    calls = []
+
+    def fake_shell(hwnd, verb, url, *args):
+        calls.append((hwnd, verb, url))
+        return 33
+
+    with mock.patch.object(app_window._shell32, "ShellExecuteW", side_effect=fake_shell), \
+            mock.patch.object(app_window._user32, "AllowSetForegroundWindow"):
+        direct = app_window._shell_execute(777, "https://example.com/a")
+
+    with mock.patch.object(app_window._shell32, "ShellExecuteW", side_effect=fake_shell), \
+            mock.patch.object(app_window._user32, "AllowSetForegroundWindow"):
+        for url in ("https://x/a b", 'https://x/"q"', "javascript:alert(1)",
+                    "C:\\Windows\\win.ini", "\\\\server\\share"):
+            try:
+                api._shell_execute_on_ui(url)
+                direct_sink = None
+            except ValueError as exc:
+                direct_sink = str(exc)
+
+    with mock.patch.object(app_window._shell32, "ShellExecuteW") as never:
+        try:
+            app_window._shell_execute(777, "https://x/a b")
+            blocked = None
+        except ValueError as exc:
+            blocked = str(exc)
+
+    sinks = inspect.getsource(app_window._shell_execute)
+    templates = "\n".join(path.read_text(encoding="utf-8") for path in (PANEL_DIR / "templates").rglob("*.html"))
+    return {
+        "只有 app_window._shell_execute 一处调用 ShellExecuteW": source.count("ShellExecuteW(") == 1
+            and "ShellExecuteW(" in sinks,
+        "外部地址检查：好地址放行": all(app_window._external_url_problem(url) is None for url in good),
+        "外部地址检查：空白/引号/反斜杠/本地路径/UNC 全有原因": all(problems[url] for url in bad[:11]),
+        "外部地址检查：file:/javascript:/data:/ftp/没有主机名 全有原因":
+            all(problems[url] for url in bad[5:14]),
+        "外部地址检查：非字符串也有原因": all(problems[url] for url in bad[14:]),
+        "最后出口：_shell_execute 自己再查一遍，坏地址不调 ShellExecuteW": blocked is not None
+            and never.call_count == 0 and "拒绝" in blocked,
+        "_shell_execute 好地址：hwnd 和地址原样交给 ShellExecuteW": direct == 33 and calls == [(777, "open",
+            "https://example.com/a")],
+        "旧方法 _shell_execute_on_ui 也过检查：坏地址抛 ValueError、不调 ShellExecuteW":
+            direct_sink is not None and all(c[2].startswith("https://example.com") for c in calls),
+        "页面脚本只调 open_external，不碰 _shell_execute_on_ui":
+            "_shell_execute_on_ui" not in templates and "open_external" in templates,
     }
 
 

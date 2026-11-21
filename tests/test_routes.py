@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -19,6 +20,7 @@ TEMP = Path(tempfile.mkdtemp(prefix="evo-route-"))
 atexit.register(shutil.rmtree, TEMP, ignore_errors=True)
 os.environ["EVO_DATA_DIR"] = str(TEMP)
 
+import route_planner  # noqa: E402
 import routes  # noqa: E402
 from hud import Hud  # noqa: E402
 from route_matcher import MapMatcher  # noqa: E402
@@ -205,6 +207,250 @@ def main():
     storage.delete_route_mark(conn, match_id, mark_id)
     out["手动时间点可以新增和删除，系统点不会误删"] = len(storage.route_marks_of(conn, match_id)) == 2
     conn.close()
+
+    # 3.1 配对回归（A 有地图、B 没地图、C 有地图）：路线只能挂在自己的编号上，绝不按先后顺序凑。
+    # 造出维护者遇到的那种顺序：A 的路线先结束、A 的对局还没存下时，B 先存下并发出配对。
+    # 旧代码（先进先出）会把 A 的路线段配给 B；新代码只按编号查数据库里的时间窗。
+    import queue
+    bind_db = TEMP / "route-bind.db"
+    bconn = storage.connect(bind_db)
+    logs = []
+
+    class StubWorker:
+        def __init__(self):
+            self.output = queue.Queue()
+
+        def available(self, map_name):
+            return True
+
+        def submit(self, session_id, map_name, elapsed_ms, image):
+            self.output.put((session_id, elapsed_ms,
+                             {"x": .2 + elapsed_ms / 600000.0, "y": .3, "confidence": .9}))
+            return True
+
+        def interval(self):
+            return 3.0
+
+        def close(self):
+            return 0
+
+    bind = routes.RouteRecorder(bconn, log=logs.append, cfg=routes.load_route_config())
+    bind.worker = StubWorker()
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    class StubHud:
+        """路线结束后主循环用到的两个读数：这里不需要真的 OCR，只把攒下的状态块消耗掉。"""
+
+        def read_evo(self, crop, spec):
+            return None, 0.0
+
+        def read_top(self, snip):
+            return {}, {}, set()
+
+    stub_hud = StubHud()
+
+    def settle():
+        while bind.idle_step(stub_hud, "lobby"):
+            pass
+
+    def run_route(start, end):
+        bind.update(None, frame, start, True, "奥林匹斯")
+        bind.update(None, frame, start + timedelta(seconds=10), True, "奥林匹斯")
+        bind._drain()
+        bind.update("summary", frame, end, False, None)
+        settle()
+
+    base = datetime(2026, 11, 21, 20, 0, 0)
+    match_a = storage.insert_match(bconn, {"started_at": f"{base:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{base + timedelta(minutes=20, seconds=5):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    match_b = storage.insert_match(bconn, {"started_at": f"{base + timedelta(minutes=24):%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{base + timedelta(minutes=45):%Y-%m-%d %H:%M:%S}",
+                                           "map": "风暴点"})
+    run_route(base, base + timedelta(minutes=20))
+    a_session = bind.completed[0]
+    bind.bind_match(match_b)  # B 先存下：旧代码这里会把 A 的路线段拿走
+    out["配给先前存下的 B 局时，不会拿走 A 局还没配对的路线"] = (
+        storage.route_of(bconn, match_b) is None and a_session["match_id"] is None)
+    bind.bind_match(match_a)  # A 随后存下：按时间窗配给 A
+    out["A 局的路线按时间窗配到 A 的编号"] = (
+        storage.route_of(bconn, match_a) is not None and a_session["match_id"] == match_a
+        and storage.route_of(bconn, match_a)["map_name"] == "奥林匹斯")
+    start_c = base + timedelta(minutes=60)
+    match_c = storage.insert_match(bconn, {"started_at": f"{start_c:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{start_c + timedelta(minutes=20, seconds=4):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    run_route(start_c, start_c + timedelta(minutes=20))
+    c_session = bind.completed[-1]
+    # C 路线结束、C 的对局还没存下时，C 的路线段不能去接 B 留下、还等着的编号
+    out["C 的路线段结束时不会拿走 B 局等着的编号"] = c_session["match_id"] is None
+    bind.bind_match(match_c)
+    out["C 局的路线配到 C 的编号，B 始终没有路线"] = (
+        storage.route_of(bconn, match_c) is not None and c_session["match_id"] == match_c
+        and storage.route_of(bconn, match_b) is None)
+    out["配对失败的提示只说一次（不会每帧刷日志）"] = (
+        sum("没有对应的路线段" in line for line in logs) <= 1)
+
+    # 对局先存下、路线还在进行（经验值页补记的局）：这一帧就把编号认下来，结束时写在自己身上。
+    start_d = base + timedelta(minutes=120)
+    match_d = storage.insert_match(bconn, {"started_at": f"{start_d:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{start_d + timedelta(minutes=18):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    bind.update(None, frame, start_d, True, "奥林匹斯")
+    bind.update(None, frame, start_d + timedelta(seconds=10), True, "奥林匹斯")
+    bind.bind_match(match_d)
+    bind._drain()
+    bind.update("lobby", frame, start_d + timedelta(minutes=18, seconds=3), False, None)
+    settle()
+    out["对局先存下时，正在进行的路线先认编号、结束时写给自己"] = (
+        c_session is not None and storage.route_of(bconn, match_d) is not None
+        and bind.completed[-1]["match_id"] == match_d)
+
+    # 路线段和这一局差得太远（超过 BIND_GRACE）：宁可不写，也不挂到别的对局上；等着的编号不许给下一局。
+    start_e = base + timedelta(minutes=180)
+    match_e = storage.insert_match(bconn, {"started_at": f"{start_e:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{start_e + timedelta(minutes=60):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    run_route(start_e, start_e + timedelta(minutes=10))
+    bind.bind_match(match_e)
+    out["路线段和这一局时间差太多时不写入（不挂错对局）"] = (
+        storage.route_of(bconn, match_e) is None and bind.completed[-1]["match_id"] is None)
+    start_f = start_e + timedelta(minutes=70)
+    run_route(start_f, start_f + timedelta(minutes=10))
+    out["等着的旧编号不会配给下一局的路线段"] = bind.completed[-1]["match_id"] is None
+    bconn.close()
+
+    # 3.7 风暴点掩码撤出正式配置：生产路线不再加载 storm-point-s31-mask.png，也不跑 A*；
+    # 另外两张掩码仍在配置里，但只有全地图录像证据（风险已知，不删）。
+    cfg = routes.load_route_config()
+    out["风暴点不在正式路线里加载掩码（P1 原型文件保留作诊断证据）"] = (
+        "mask" not in cfg["maps"]["风暴点"]
+        and (ROOT / "assets" / "maps" / "storm-point-s31-mask.png").is_file())
+    out["其他两张掩码仍在正式配置里（风险：只有全地图录像，没有实战路线录像）"] = (
+        cfg["maps"]["电力区域"].get("mask") == "e-district-night-s31-mask.png"
+        and cfg["maps"]["残月"].get("mask") == "broken-moon-s31-mask.png")
+
+    storm_db = TEMP / "route-storm.db"
+    sconn = storage.connect(storm_db)
+    storm_base = datetime(2026, 11, 21, 22, 0, 0)
+    match_s = storage.insert_match(sconn, {
+        "started_at": f"{storm_base:%Y-%m-%d %H:%M:%S}",
+        "ended_at": f"{storm_base + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+        "map": "风暴点"})
+    storm = routes.RouteRecorder(sconn, log=lambda *a: None, cfg=cfg)
+    storm.worker = StubWorker()
+    with mock.patch.object(route_planner, "load_mask", side_effect=AssertionError("风暴点不该加载掩码")), \
+            mock.patch.object(route_planner, "route_with_mask", side_effect=AssertionError("风暴点不该跑 A*")):
+        storm.update(None, frame, storm_base, True, "风暴点")
+        storm.update(None, frame, storm_base + timedelta(seconds=10), True, "风暴点")
+        storm._drain()
+        storm.update("summary", frame, storm_base + timedelta(minutes=20), False, None)
+        # 结束时还攒着一个 EVO 状态块：照生产流程只在白名单画面上读掉，再配对。
+        class StormHud:
+            def read_evo(self, crop, spec):
+                return None, 0.0
+
+            def read_top(self, snip):
+                return {}, {}, set()
+        while storm.idle_step(StormHud(), "lobby"):
+            pass
+        storm.bind_match(match_s)
+    saved_storm = storage.route_of(sconn, match_s)
+    out["风暴点保存路线：不加载掩码、不跑 A*，路线照常存下"] = saved_storm is not None
+    sconn.close()
+
+    # 3.2 成盒观战：观战期间一个位置都不取（小地图上的自己不动了），复活后马上接着采；
+    # 并且死亡那一刻断开成两段，面板不会画一条跨过死亡的直线。
+    death_db = TEMP / "route-death.db"
+    dconn = storage.connect(death_db)
+    moved = []
+
+    class CountingWorker(StubWorker):
+        def __init__(self):
+            super().__init__()
+            self.submits = 0
+
+        def submit(self, session_id, map_name, elapsed_ms, image):
+            self.submits += 1
+            moved.append(elapsed_ms)
+            return super().submit(session_id, map_name, elapsed_ms, image)
+
+    death = routes.RouteRecorder(dconn, log=lambda *a: None, cfg=routes.load_route_config())
+    death.worker = CountingWorker()
+    t0 = datetime(2026, 11, 21, 23, 0, 0)
+    match_g = storage.insert_match(dconn, {"started_at": f"{t0:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{t0 + timedelta(seconds=140):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    death.update(None, frame, t0, True, "奥林匹斯")
+    death.update(None, frame, t0 + timedelta(seconds=3), True, "奥林匹斯")
+    death._drain()
+    before = death.worker.submits
+    death.record_state("成盒", t0 + timedelta(seconds=6))
+    for step in range(1, 42):  # 124 秒观战，每 3 秒一帧
+        death.update(None, frame, t0 + timedelta(seconds=6 + step * 3), True, "奥林匹斯")
+        death._drain()
+    out["成盒观战 124 秒一个位置都不取"] = death.worker.submits == before and death.current["dead"]
+    death.record_state("存活", t0 + timedelta(seconds=131))
+    death.update(None, frame, t0 + timedelta(seconds=131), True, "奥林匹斯")
+    death._drain()
+    out["复活后马上恢复取位置"] = death.worker.submits == before + 1
+    death.update("summary", frame, t0 + timedelta(seconds=140), False, None)
+    while death.idle_step(stub_hud, "lobby"):
+        pass
+    death.bind_match(match_g)
+    death_route = storage.route_of(dconn, match_g)
+    death_points = [dict(p) for p in storage.route_points_of(dconn, match_g)]
+    death_marks = [dict(m) for m in storage.route_marks_of(dconn, match_g)]
+    death_mark = [m for m in death_marks if m["kind"] == "death"]
+    out["成盒的时间留在路线图上"] = (
+        len(death_mark) == 1 and death_mark[0]["elapsed_ms"] == 6000 and death_mark[0]["label"] == "死亡")
+    out["死亡前后的位置分成两段，不会连成一条直线"] = (
+        death_route is not None and len(death_points) >= 2
+        and len({p["segment_id"] for p in death_points}) >= 2
+        and all(p["segment_id"] == 0 for p in death_points if p["elapsed_ms"] < 6000)
+        and all(p["segment_id"] > 0 for p in death_points if p["elapsed_ms"] > 6000))
+    dconn.close()
+
+    # 3.4 赛后读状态块只在大厅、开局画面：总结页/经验值页/淘汰画面/冠军横幅/观战/认不出的画面一个都不读。
+    idle_db = TEMP / "route-idle.db"
+    iconn = storage.connect(idle_db)
+    calls = []
+
+    class CountingHud(StubHud):
+        def read_evo(self, crop, spec):
+            calls.append("evo")
+            return None, 0.0
+
+        def read_top(self, snip):
+            calls.append("top")
+            return {}, {}, set()
+
+    idle_hud = CountingHud()
+    idle = routes.RouteRecorder(iconn, log=lambda *a: None, cfg=routes.load_route_config())
+    idle.worker = StubWorker()
+    t1 = datetime(2026, 11, 22, 0, 0, 0)
+    match_h = storage.insert_match(iconn, {"started_at": f"{t1:%Y-%m-%d %H:%M:%S}",
+                                           "ended_at": f"{t1 + timedelta(minutes=20):%Y-%m-%d %H:%M:%S}",
+                                           "map": "奥林匹斯"})
+    for step in range(4):  # EVO 小块每次都在变：这样才会攒下几个状态块等着赛后读
+        shot = frame.copy()
+        shot[940:980, 60:350] = step * 40
+        idle.update(None, shot, t1 + timedelta(seconds=step * 10), True, "奥林匹斯")
+    idle.update("summary", frame, t1 + timedelta(minutes=20), False, None)
+    idle._drain()
+    idle.bind_match(match_h)
+    jobs_before = len(idle.completed[0]["evo_jobs"]) + len(idle.completed[0]["top_jobs"])
+    refused = [screen for screen in ("summary", "xp", "eliminated", "champion", "squad_out", None, "unknown")
+               if not idle.idle_step(idle_hud, screen)]
+    out["总结页、经验值页、淘汰画面、冠军横幅、观战、认不出的画面上不读状态块"] = (
+        len(refused) == 7 and not calls and jobs_before > 0
+        and len(idle.completed[0]["evo_jobs"]) + len(idle.completed[0]["top_jobs"]) == jobs_before)
+    out["大厅上每轮只读一个状态块"] = idle.idle_step(idle_hud, "lobby") and len(calls) == 1
+    out["开局画面上也读一个"] = idle.idle_step(idle_hud, "match_start") and len(calls) == 2
+    idle.stop(t1 + timedelta(minutes=21), None)  # 关掉程序：剩下的状态块直接丢，不在别的画面上补读
+    out["退出时不在非白名单画面上补读，已经读到的照常保存"] = (
+        len(calls) == 2 and storage.route_of(iconn, match_h) is not None)
+    iconn.close()
 
     import panel_app
     panel_app.app.config["DB"] = db_path

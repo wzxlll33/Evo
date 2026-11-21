@@ -95,12 +95,16 @@ def clean_cdk(text):
 
 
 def version_tuple(text):
-    """"v0.5.4" 或 "0.5.4" → (0, 5, 4)；格式不对返回 None。
+    """"v0.5.4" 或 "0.5.4" → (0, 5, 4, 1)；格式不对返回 None。
 
-    2026-11-08：同 update_check.version_tuple，允许测试后缀（"0.5.5b"），后缀不参与比较。"""
-    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-.]?[a-z]+\d*(?:\.\d+)*)?",
+    2026-11-21：和 update_check.version_tuple 一样，测试版后缀排在同号正式版之前
+    （0.6.2 < 0.6.3b < 0.6.3，最后一位 1 = 正式版、0 = 测试版）。这里不能 import update_check
+    （update_check 反过来 import 本模块），两处要一起改。"""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-._]?([a-z][a-z0-9]*(?:\.\d+)*))?",
                      str(text or "").strip(), re.IGNORECASE)
-    return tuple(int(x) for x in m.groups()) if m else None
+    if m is None:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
 
 
 def notes(text):
@@ -145,7 +149,7 @@ def latest(key=None, current=APP_VERSION, timeout=TIMEOUT):
     version = version_tuple(info.get("version_name"))
     if version is None:
         raise MirrorError("Mirror酱 返回的版本信息格式不对，请稍后再试")
-    return {"version": ".".join(map(str, version)), "notes": notes(info.get("release_note")),
+    return {"version": ".".join(map(str, version[:3])), "notes": notes(info.get("release_note")),
             "download": _download(info), "cdk_expires": _date(info.get("cdk_expired_time"))}
 
 

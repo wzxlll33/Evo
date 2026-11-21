@@ -27,18 +27,20 @@ CFG = {
 def _new_db(path, with_raw=True):
     c = sqlite3.connect(path)
     c.execute("CREATE TABLE match_routes (match_id INTEGER PRIMARY KEY, map_name TEXT, map_asset TEXT, "
-              "status TEXT, started_at TEXT, ended_at TEXT, coverage REAL, point_count INTEGER)")
+              "status TEXT, started_at TEXT, ended_at TEXT, coverage REAL, point_count INTEGER, "
+              "player_name TEXT, teammates TEXT, damage INTEGER, kills INTEGER, assists INTEGER)")
     c.execute("CREATE TABLE route_points (match_id INTEGER, seq INTEGER, elapsed_ms INTEGER, x REAL, y REAL, "
               "confidence REAL, segment_id INTEGER)")
     if with_raw:
         c.execute("CREATE TABLE route_raw_points (match_id INTEGER, seq INTEGER, elapsed_ms INTEGER, x REAL, "
                   "y REAL, confidence REAL, segment_id INTEGER)")
     c.execute("CREATE TABLE route_marks (match_id INTEGER, elapsed_ms INTEGER, kind TEXT, label TEXT, "
-              "confidence REAL, x REAL, y REAL)")
-    c.execute("INSERT INTO match_routes VALUES (7,'风暴点','storm-point-s31.jpg','ready','a','b',0.5,3)")
+              "note TEXT, confidence REAL, x REAL, y REAL)")
+    c.execute("INSERT INTO match_routes VALUES (7,'风暴点','storm-point-s31.jpg','ready','a','b',0.5,3,"
+              "'ImperialHzd','队友甲',1479,4,3)")
     c.execute("INSERT INTO route_points VALUES (7,0,0,0.1,0.2,0.9,0)")
     c.execute("INSERT INTO route_points VALUES (7,1,3000,0.3,0.4,0.8,1)")
-    c.execute("INSERT INTO route_marks VALUES (7,1000,'auto','击杀',0.9,0.15,0.25)")
+    c.execute("INSERT INTO route_marks VALUES (7,1000,'auto','伤害 1234、击杀 7','ImperialHzd 的备注',0.9,0.15,0.25)")
     if with_raw:
         c.execute("INSERT INTO route_raw_points VALUES (7,0,0,0.1,0.2,0.9,0)")
         c.execute("INSERT INTO route_raw_points VALUES (7,1,3000,0.3,0.4,0.8,1)")
@@ -57,10 +59,31 @@ def main():
         checks["地图/素材/版本"] = data["match"]["map_name"] == "风暴点" and data["match"]["map_asset"] == "storm-point-s31.jpg" and data["match"]["map_version"] == "s31"
         checks["原始点保留"] = len(data["route_raw_points"]) == 2 and data["raw_available"] is True
         checks["简化点带 segment"] = [p["segment_id"] for p in data["route_points"]] == [0, 1]
-        checks["标记保留"] = data["route_marks"][0]["kind"] == "auto"
+        checks["标记只保留时间/种类/位置/置信度"] = set(data["route_marks"][0]) == {
+            "elapsed_ms", "kind", "x", "y", "confidence"}
+        checks["标记的种类是中性的"] = data["route_marks"][0]["kind"] == "auto"
         text = json.dumps(data, ensure_ascii=False)
-        checks["不导出玩家名"] = "player" not in text.lower() and "玩家" not in text and "MOMoNa" not in text
-        checks["不导出伤害"] = "damage" not in text.lower() and "伤害" not in text
+        lowered = text.lower()
+        keys = set()
+
+        def walk(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    keys.add(key)
+                    walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(data)
+        checks["不导出标记的文字（伤害/击杀数字、玩家备注）"] = (
+            "伤害 1234" not in text and "击杀 7" not in text and "ImperialHzd 的备注" not in text
+            and not ({"label", "note"} & keys))
+        checks["不导出玩家/队友/账号"] = (
+            "ImperialHzd" not in text and "队友甲" not in text
+            and not ({"player", "player_name", "teammate", "teammates", "account"} & keys))
+        checks["不导出伤害/击杀/助攻/参与/EVO/RP"] = not (
+            {"damage", "kills", "assists", "participation", "evo", "rp", "rp_delta"} & keys)
         checks["不导出截图"] = "screenshot" not in text.lower() and "截图" not in text
         checks["配置含采样/简化"] = data["config"]["sample_seconds"] == 3.0 and data["config"]["simplify_tolerance"] == 0.003
         checks["说明里的下划线配置不导出"] = "_说明" not in json.dumps(data["config"], ensure_ascii=False)
@@ -74,7 +97,7 @@ def main():
         c.close()
         checks["旧库：没有原始点也不崩"] = olddata["raw_available"] is False and olddata["route_raw_points"] == []
         checks["旧库：缺 segment_id 时按 0"] = [p["segment_id"] for p in olddata["route_points"]] == [0, 0]
-        checks["旧库：明确写原始点不可用"] = "旧版本" in olddata["note"]
+        checks["旧库：明确写原始点不可用"] = "旧版本" in olddata["raw_hint"]
     for name, ok in checks.items():
         print(("  ✅ " if ok else "  ❌ ") + name)
     print(f"\n{sum(checks.values())} 通过、{len(checks) - sum(checks.values())} 失败、0 跳过")

@@ -99,7 +99,57 @@ def resolve_checks():
         found = paths.resolve_data_dir({}, True, exe2, fresh("r/no-temp/local"))
         out[f"拿不到临时目录：仍能选出可写的数据文件夹（{found[1]}）"] = found[1] == "default" and found[0].is_dir()
         out["拿不到临时目录：写清楚启动警告"] = any("拿不到临时目录" in w for w in paths.STARTUP_WARNINGS)
+    strict_checks(out)
     return out
+
+
+def strict_checks(out):
+    """R15 §3.5：本来就有数据、或者玩家明确指定过，却写不进去——必须抛 DataDirError（入口拦在打开数据库之前），
+    不能悄悄换到别的文件夹新建一个空 evo.db。只有真正的第一次运行才挑能写的默认位置。"""
+    exe, local = fresh("s/apps/Evo"), fresh("s/local/Evo")
+    deny = lambda folder: False  # noqa: E731  所有文件夹都写不进去
+    # 测试用的文件夹都在临时目录里；这里要假装程序装在正常硬盘上（不然会被当成"在压缩包里直接运行"）
+    in_temp = mock.patch.object(paths, "_in_temp", lambda p: False)
+
+    def refusal(environ=None, exe_dir=exe, local_dir=local):
+        try:
+            paths.resolve_data_dir(environ or {}, True, exe_dir, local_dir, probe=deny)
+        except paths.DataDirError as e:
+            return e
+        return None
+
+    in_temp.start()
+    e = refusal({"EVO_DATA_DIR": str(ROOT)})
+    out["EVO_DATA_DIR 指定的文件夹写不进去：抛 DataDirError，不换位置"] = (
+        e is not None and e.folder == ROOT.resolve() and str(ROOT.resolve()) in str(e) and "怎么办" in str(e))
+
+    make_data(exe.parent / "Evo Tracker Data")
+    e = refusal()
+    out["程序旁边的 Evo Tracker Data 有数据库、写不进去：抛 DataDirError"] = (
+        e is not None and e.folder == (exe.parent / "Evo Tracker Data"))
+
+    shutil.rmtree(exe.parent / "Evo Tracker Data")
+    (exe / "data_location.txt").write_text(str(ROOT / "s" / "记的" / "Evo Tracker Data"), encoding="utf-8")
+    e = refusal()
+    out["data_location.txt 记的文件夹写不进去：抛 DataDirError"] = (
+        e is not None and e.folder == (ROOT / "s" / "记的" / "Evo Tracker Data"))
+    (exe / "data_location.txt").unlink()
+
+    make_data(local)
+    e = refusal()
+    out["C 盘旧位置有数据库、写不进去：抛 DataDirError，不退回新建空库"] = (
+        e is not None and e.folder == local)
+    shutil.rmtree(local)
+
+    e = refusal()
+    out["哪儿都写不进去：抛 DataDirError（没有临时文件夹/用户主文件夹兜底）"] = (
+        e is not None and "都写不进去" in e.reason)
+    out["写不进去的时候没有在任何地方新建 evo.db"] = not any(
+        p.is_file() for p in Path(ROOT).rglob("evo.db"))
+    make_data(exe.parent / "Evo Tracker Data")
+    out["真的第一次运行才挑默认位置"] = paths.resolve_data_dir({}, True, exe, local, probe=lambda p: True)[1] == "default"
+    shutil.rmtree(exe.parent / "Evo Tracker Data")
+    in_temp.stop()
 
 
 def check_checks():

@@ -32,9 +32,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from fake_game import report  # 要在项目代码之前导入（设置临时数据文件夹）
+from fake_game import ROOT, report  # 要在项目代码之前导入（设置临时数据文件夹）
 
 import app_settings
+import mirrorchyan
 import panel_app
 import storage
 import update_check
@@ -651,14 +652,54 @@ def panel_checks(base):
 
 
 def version_checks():
-    """支线测试版的版本号（2026-11-08）：后缀不参与比较，免得测试版自己提醒自己更新、或者把 “0.5.5b” 当成格式错误。"""
+    """版本号比较（2026-11-21 改）：测试版排在同号的正式版之前——0.6.2 < 0.6.3b < 0.6.3。
+    以前后缀是直接丢掉的，0.6.3b 和 0.6.3 算同一个号，测试版会收不到正式版的更新提醒。"""
     out = {}
-    out["测试版后缀不影响版本比较"] = (update_check.version_tuple("0.5.5b") == (0, 5, 5)
-                                  and update_check.version_tuple("0.5.5") == (0, 5, 5)
-                                  and update_check.version_tuple("0.5.5-beta.1") == (0, 5, 5))
+    out["测试版后缀：0.6.2 < 0.6.3b < 0.6.3（同号正式版排在测试版后面）"] = (
+        update_check.version_tuple("0.6.2") < update_check.version_tuple("0.6.3b")
+        < update_check.version_tuple("0.6.3")
+        and update_check.version_tuple("0.6.3b") < update_check.version_tuple("0.6.3")
+        and update_check.version_tuple("0.6.3") > update_check.version_tuple("0.6.3b"))
+    out["测试版后缀能认出来（0.5.5b、0.5.5-beta.1、0.5.5b1）"] = (
+        update_check.version_tuple("0.5.5b") == (0, 5, 5, 0)
+        and update_check.version_tuple("0.5.5-beta.1") == (0, 5, 5, 0)
+        and update_check.version_tuple("0.5.5b1") == (0, 5, 5, 0)
+        and update_check.version_tuple("0.5.5") == (0, 5, 5, 1)
+        and update_check.version_tuple("v0.5.5") == (0, 5, 5, 1))
+    out["Mirror酱那边的版本比较和检查更新一致"] = (
+        mirrorchyan.version_tuple("0.6.3b") == update_check.version_tuple("0.6.3b")
+        and mirrorchyan.version_tuple("0.6.3") == update_check.version_tuple("0.6.3")
+        and mirrorchyan.version_tuple("0.6.2") < mirrorchyan.version_tuple("0.6.3b"))
     out["格式不对的版本号还是认不出来"] = (update_check.version_tuple("0.5") is None
-                                    and update_check.version_tuple("beta") is None)
+                                    and update_check.version_tuple("beta") is None
+                                    and update_check.version_tuple("") is None
+                                    and update_check.version_tuple(None) is None
+                                    and mirrorchyan.version_tuple("0.5") is None)
+    out["发版工具拒收测试版号（release.py / publish.py）"] = release_version_checks()
     return out
+
+
+def release_version_checks():
+    """tools/release.py 和 tools/publish.py 只打正式版：APP_VERSION 带字母后缀（0.6.3b）时必须停下。"""
+    import inspect
+    sys.path.insert(0, str(ROOT / "tools"))
+    import publish
+    import release
+
+    def refused(module):
+        try:
+            module.assert_release_version("0.6.3b")
+        except release.Stop:
+            return True
+        return False
+
+    return (release.is_release_version("0.6.3") and not release.is_release_version("0.6.3b")
+            and publish.is_release_version("0.6.3") and not publish.is_release_version("0.6.3b")
+            and refused(release) and refused(publish)
+            and "assert_release_version()" in inspect.getsource(release.main)
+            and "assert_release_version()" in inspect.getsource(publish.main)
+            # 0.6.3b 是这一分支现在的 APP_VERSION：两个工具的默认参数也认得出它不是正式版
+            and not release.is_release_version() and not publish.is_release_version())
 
 
 def main():

@@ -927,7 +927,8 @@ def collect(db_path=storage.DB_PATH, interval=1.0, fast=0.3, summary_timeout=10.
                 lobby.update(screen, frame, now)
                 seasons.update(screen, frame, now, in_match.active)  # 录入模式里：游戏里的数据页
                 if not in_match.active and not summary.waiting and not on_xp and not seasons.showing:
-                    route.idle_step(hud)  # 对局中不跑 OCR；空闲时每轮消化一个路线状态点
+                    # 只有大厅、开局画面才读（routes.IDLE_SCREENS）：总结页/经验值页/淘汰画面/观战/认不出的画面都不读
+                    route.idle_step(hud, screen)
                 if screen is not None:
                     last_seen, warned = tick, False
                 elif not warned and tick - last_seen > NO_SCREEN_WARNING_MINUTES * 60 and not in_match.active:

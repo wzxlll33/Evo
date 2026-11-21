@@ -1452,6 +1452,10 @@ button.watch-mate:focus-visible { outline: 2px solid var(--p3-bg); outline-offse
   .watch-main { overflow: visible; }
   .watch-side { border-left: 0; border-top: 1px solid var(--border); }
   .watch-list { overflow: visible; }
+  /* 单局行进路线：两栏叠起来，上面一栏换成两列摘要 */
+  .route-layout { grid-template-columns: 1fr; }
+  .route-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .route-summary p { grid-column: 1 / -1; }
 }
 
 /* ---------- 单局行进路线 ---------- */
@@ -1505,6 +1509,3 @@ body.route-expanded { overflow: hidden; }
 .route-summary > div span, .route-summary p { color: var(--muted); }.route-summary p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; }
 .route-events { margin-top: 20px; padding: 0; overflow: hidden; }.route-events .card-head { padding: 20px 22px 12px; }.route-events .card-head h2 { margin: 0; }.route-events .card-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 .route-events form { margin: 0; }
-@media (max-width: 860px) { .route-layout { grid-template-columns: 1fr; }.route-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }.route-summary p { grid-column: 1 / -1; } }
-
-

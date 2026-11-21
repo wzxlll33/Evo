@@ -1192,14 +1192,12 @@ def matches():
     number = range_season(range_key)
     between = seasons.bounds(number) if number is not None else None
 
-
-    rows, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
-                                        between)
-    rows = [view(r) for r in rows]
+    found, total = storage.query_matches(db(), mode, only_review, legend, PER_PAGE, (page - 1) * PER_PAGE, names,
+                                         between)
+    rows = [view(r) for r in found]
     for r in rows:
         saved_route = storage.route_of(db(), r["id"])
         r["has_route"] = bool(saved_route and saved_route["point_count"])
-
 
     if only_review and open_id is None and rows:
         open_id = rows[0]["id"]  # "只看待确认"时，自动展开第一局
@@ -1221,7 +1219,7 @@ def matches():
         if page > 1:
             prev, _ = storage.query_matches(db(), mode, False, None, 1, (page - 1) * PER_PAGE - 1, names, between)
             above = prev[0]["ended_at"] if prev else None
-        rows = merge_calibration(rows, raw, calibration_rows(names, between), above, page >= pages)
+        rows = merge_calibration(rows, found, calibration_rows(names, between), above, page >= pages)
 
     return render_template(
         "matches.html",
@@ -2229,6 +2227,12 @@ def export():
 
 
 def main():
+    # 用 python code/panel_app.py 单独打开面板时也先确认数据文件夹（R15 §3.5）：不能写就别打开数据库
+    try:
+        paths.require_data_dir()
+    except paths.DataDirError as e:
+        print(str(e))
+        return 1
     parser = argparse.ArgumentParser(description="打开本地战绩面板")
     parser.add_argument("--db", type=Path, default=storage.DB_PATH, help="数据库文件（默认 data/evo.db）")
     parser.add_argument("--port", type=int, default=5000, help="端口（默认 5000）")
@@ -2242,7 +2246,10 @@ def main():
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, [url]).start()
     app.run(host="127.0.0.1", port=args.port, debug=False)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    sys.exit(main())
