@@ -913,8 +913,10 @@ def main():
 
             cloud_backup.start(log, stop_update_checker, background=args.background)
             import match_sync
+            import phone_sync
 
             match_sync.start(log, stop_update_checker)
+            phone_sync.start(log, stop_update_checker)
             import pool_leftovers  # 0.8.1–0.8.4 素材池自动上传没传的截图：删掉（Evo 不再自动上传，2026-12-08）
             import squad_leftovers  # 0.8.3–0.8.5 组队大厅留下的几个小文件、设置、消息：删掉（组队大厅下线了，2026-12-10）
 

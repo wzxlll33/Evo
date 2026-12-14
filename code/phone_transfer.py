@@ -43,13 +43,14 @@ def interfaces():
     return dict(sorted(addresses.items(), key=lambda item: item[0] != default))
 
 
-def _certificate(ip):
+def _certificate(ip, private_key=None):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = (serialization.load_der_private_key(bytes.fromhex(private_key), password=None)
+           if private_key else ec.generate_private_key(ec.SECP256R1()))
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Evo Phone Transfer")])
     now = datetime.now(timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)

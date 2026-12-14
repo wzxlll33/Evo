@@ -5,6 +5,7 @@
 import base64
 import io
 import os
+import secrets
 import threading
 from datetime import date, datetime
 
@@ -14,6 +15,7 @@ import app_settings
 import data_move
 import old_data
 import paths
+import phone_sync
 import phone_transfer
 import screenshots
 import storage
@@ -209,3 +211,34 @@ def phone_transfer_action():
         response = jsonify(image="data:image/svg+xml;base64," + svg, seconds=phone_transfer.TTL)
         response.headers["Cache-Control"] = "no-store"
         return response
+
+
+@bp.post("/settings/phone-sync")
+def phone_sync_action():
+    action = request.form.get("action")
+    session = request.form.get("session", "")
+    if len(session) != 36 or action not in ("start", "state", "cancel", "revoke"):
+        abort(400)
+    if not secrets.compare_digest(request.form.get("token", ""), current_app.config["TOKEN"]):
+        abort(403)
+    try:
+        if action == "start":
+            adapters = phone_transfer.interfaces()
+            ip = request.form.get("ip") or next(iter(adapters), "")
+            if ip not in adapters:
+                return jsonify(error="电脑没有可用的局域网地址，请检查网络连接。"), 409
+            sync = phone_sync.service(db_path(), create=True)
+            code = sync.begin(session, ip)
+            svg = base64.b64encode(phone_transfer.qr.svg(code).encode()).decode("ascii")
+            response = jsonify(image="data:image/svg+xml;base64," + svg, seconds=phone_transfer.TTL)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        sync = phone_sync.service(db_path())
+        if action == "revoke":
+            sync.revoke()
+        return jsonify(state=sync.state(session, cancel=action == "cancel"))
+    except ValueError as error:
+        return jsonify(error=str(error)), 409
+    except OSError:
+        current_app.logger.exception("无法开启或保存手机配对")
+        return jsonify(error="手机同步暂不可用，请检查网络和本机端口后重试。"), 503
