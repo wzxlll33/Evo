@@ -12,6 +12,7 @@ from pathlib import Path
 
 import account
 import app_settings
+import storage
 from paths import DB_PATH
 
 SETTING = "match_sync_account"
@@ -26,6 +27,8 @@ NUMBERS = (
     "damage", "survival_time", "revives", "respawns", "rp_delta", "rank_progress", "needs_review",
 )
 FIELDS = ("match_id", *TEXT, *NUMBERS)
+MATE_FIELDS = ("slot", "name", "player_id", "legend", "kills", "assists", "knockdowns", "damage",
+               "survival_time", "revives", "respawns")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
@@ -45,11 +48,44 @@ def status(account_id):
         return None
 
 
-def _record(row):
+def _record(row, mates=(), account_key=None, account_name=None):
     if not isinstance(row["ended_at"], str) or not TIME.fullmatch(row["ended_at"]):
         return None
     result = {key: str(row[key])[:limit] if row[key] is not None else None for key, limit in TEXT.items()}
     result.update({key: row[key] if isinstance(row[key], int) and abs(row[key]) < 2**53 else None for key in NUMBERS})
+    result["mates"] = [dict(mate) for mate in mates]
+    result["account_key"] = account_key
+    result["account_name"] = account_name
+    return result
+
+
+def _account_info(connection):
+    """返回原始名字对应的手机账号键和显示名。
+
+    player_names 是 Evo 桌面端处理改名、空格和 OCR 易混字符后的对照表。
+    手机不能读取这张表，因此把已经确认的账号关系随每局一起带过去。
+    """
+    known = {row["name_key"]: str(row["account_id"])
+             for row in connection.execute("SELECT name_key, account_id FROM player_names")}
+    latest = {}
+    for row in connection.execute("SELECT player_name, MAX(ended_at) AS ended_at FROM matches "
+                                  "WHERE player_name IS NOT NULL GROUP BY player_name"):
+        raw = row["player_name"]
+        key = storage.name_key(raw)
+        if key:
+            latest[key] = (row["ended_at"] or "", raw)
+    names = {}
+    for key, (ended_at, raw) in latest.items():
+        account_id = known.get(key)
+        account_key = f"account:{account_id}" if account_id is not None else f"name:{key}"
+        previous = names.get(account_key)
+        if previous is None or ended_at >= previous[0]:
+            names[account_key] = (ended_at, raw)
+    result = {}
+    for key, (_, raw) in latest.items():
+        account_id = known.get(key)
+        account_key = f"account:{account_id}" if account_id is not None else f"name:{key}"
+        result[key] = account_key, names[account_key][1]
     return result
 
 
@@ -83,7 +119,20 @@ class Sender:
         if self.done == stamp:
             return stamp, None
         cursor = self.connection.execute(f"SELECT {', '.join(FIELDS)} FROM matches ORDER BY match_id")
-        return stamp, {str(row["match_id"]): record for row in cursor if (record := _record(row)) is not None}
+        rows = list(cursor)
+        account_info = _account_info(self.connection)
+        mates = {}
+        for mate in self.connection.execute(f"SELECT match_id, {', '.join(MATE_FIELDS)} FROM teammates "
+                                            "ORDER BY match_id, slot"):
+            mates.setdefault(str(mate["match_id"]), []).append({key: mate[key] for key in MATE_FIELDS})
+        records = {}
+        for row in rows:
+            player_key = storage.name_key(row["player_name"]) if row["player_name"] else None
+            info = account_info.get(player_key) if player_key else None
+            record = _record(row, mates.get(str(row["match_id"]), ()), *(info or (None, None)))
+            if record is not None:
+                records[str(row["match_id"])] = record
+        return stamp, records
 
     def run(self, account_id, device, stop):
         if stop.is_set() or not enabled(account_id):

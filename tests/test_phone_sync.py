@@ -43,8 +43,15 @@ def main():
     with TemporaryDirectory() as folder:
         database = Path(folder) / "evo.db"
         with closing(storage.connect(database)) as connection:
-            storage.insert_match(connection, {"started_at": "2026-12-01 12:00:00",
-                                               "ended_at": "2026-12-01 12:15:00", "kills": 3})
+            match_id = storage.insert_match(connection, {"started_at": "2026-12-01 12:00:00",
+                                                          "ended_at": "2026-12-01 12:15:00",
+                                                          "player_name": "[DEUS] H3_", "kills": 3})
+            connection.execute("INSERT INTO player_names (name_key, account_id, confirmed) VALUES (?, ?, 1)",
+                               (storage.name_key("[DEUS] H3_"), 7))
+            storage.save_teammates(connection, match_id, [{"slot": "left", "name": "队友A", "player_id": "001",
+                                                           "legend": "寻血猎犬", "kills": 2, "assists": 1,
+                                                           "knockdowns": 2, "damage": 220, "survival_time": 60,
+                                                           "revives": 0, "respawns": 1}])
         interfaces = {"127.0.0.1": ("test", ipaddress.IPv4Network("127.0.0.0/8"))}
         with patch("phone_sync.phone_transfer.interfaces", return_value=interfaces), \
                 patch("phone_sync.secret_store.save"):
@@ -76,7 +83,11 @@ def main():
                     response = client.getresponse()
                     status = response.status
                     page = json.loads(response.read()) if status == 200 else None
-                    assert status == 200 and page["changes"][0]["record"]["kills"] == 3
+                    record = page["changes"][0]["record"]
+                    assert status == 200 and record["kills"] == 3
+                    assert record["account_key"] == "account:7"
+                    assert record["account_name"] == "[DEUS] H3_"
+                    assert record["mates"][0]["player_id"] == "001"
                     assert page["cursor"] > 0
                     assert sync.journal.page((page["epoch"], page["cursor"])) is None
                     client.request("GET", "/changes", headers={

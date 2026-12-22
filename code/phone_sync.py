@@ -31,6 +31,8 @@ log = logging.getLogger(__name__)
 class Journal:
     """保留每局最新的变更和删除标记，游标失效时重发当前快照。"""
 
+    SCHEMA = 2  # 2 带队友和桌面端账号对照键，客户端升级时需重拉完整快照
+
     def __init__(self):
         self.epoch = secrets.token_hex(16)
         self.revision = 0
@@ -65,7 +67,7 @@ class Journal:
                               if seq > after), key=lambda item: item[1])
         page = pending[:match_sync.BATCH + 1]
         batch = page[:match_sync.BATCH]
-        return {"epoch": self.epoch, "cursor": batch[-1][1] if batch else self.revision, "reset": reset,
+        return {"schema": self.SCHEMA, "epoch": self.epoch, "cursor": batch[-1][1] if batch else self.revision, "reset": reset,
                 "more": len(page) > len(batch), "changes": [
                     {"id": int(key), "record": None if record is None else dict(record, match_id=int(key))}
                     for key, _, record in batch
